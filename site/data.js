@@ -4,6 +4,7 @@ const PetData = (() => {
   const DAY = 86400000;
   const launch = '2026-11-22';
   const dayOneFloor = 0.01;
+  const effectiveMaterialRule = { spend: 800, paidCount: 1 };
   const modes = { week: '周', month: '月', quarter: '季度' };
   const platforms = {
     '巨量引擎': { color: '#7854e8', tint: '#f0ebff' },
@@ -195,6 +196,13 @@ const PetData = (() => {
 
   const meetsDayOne = roi => roi != null && roi + Number.EPSILON >= dayOneFloor;
 
+  function isEffectiveMaterial(item) {
+    // Allow for floating-point error when several report rows add up to the threshold.
+    const roundingTolerance = effectiveMaterialRule.spend * Number.EPSILON * (item.count ?? 1);
+    return item.spend - effectiveMaterialRule.spend > roundingTolerance &&
+      item.paidCount >= effectiveMaterialRule.paidCount;
+  }
+
   function hit(item, rule) {
     return meetsDayOne(item.dayOneRoi) &&
       (rule?.spend == null || item.dayOneSpend >= rule.spend) &&
@@ -376,7 +384,7 @@ const PetData = (() => {
     return cleaned;
   }
 
-  return { launch, dayOneFloor, modes, platforms, emptyRules, dayKey, shift, days, today, keyFor, period, previous, projectRange, periodLabel, shortDay,
-    periodChoices, buckets, filter, stats, groupCreatives, platformMix, hit, meetsDayOne, sorted, safeUrl, csvRows, readCsv, writeCsv, csvCell,
+  return { launch, dayOneFloor, effectiveMaterialRule, modes, platforms, emptyRules, dayKey, shift, days, today, keyFor, period, previous, projectRange, periodLabel, shortDay,
+    periodChoices, buckets, filter, stats, groupCreatives, platformMix, hit, meetsDayOne, isEffectiveMaterial, sorted, safeUrl, csvRows, readCsv, writeCsv, csvCell,
     recordKey, mergeBy, empty, readBackup, allowedStatuses };
 })();

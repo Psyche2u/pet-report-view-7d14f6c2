@@ -58,7 +58,7 @@ const state = {
   page: hashPage(), modes: { ...defaultModes },
   keys: {},
   platform: 'all', reviewPlatform: 'all', libraryPlatform: 'all', direction: 'all',
-  compare: true, overviewSearch: '', overviewSort: 'spend', overviewLimit: 8,
+  compare: true, overviewSearch: '', overviewSort: 'spend', overviewLimit: 8, overviewEffectiveOnly: false,
   librarySearch: '', librarySort: 'spend', libraryLimit: 12, libraryList:'candidates', productionStatus:'all',
   productionPlatform:'all', primaryDirection:'', directionDimension:'topic'
 };
@@ -87,6 +87,7 @@ function resetFilters(primaryDate) {
   state.primaryDirection = '';
   state.directionDimension = 'topic';
   state.overviewSearch = state.librarySearch = '';
+  state.overviewEffectiveOnly = false;
   state.overviewLimit = 8;
   state.libraryLimit = 12;
   state.libraryList = 'candidates';
@@ -126,6 +127,7 @@ const notable = amount => Number.isInteger(amount) ? num(amount) : num(amount, 2
 const rangeText = range => range.start.replaceAll('-', '.') + ' – ' + range.end.replaceAll('-', '.');
 const roiValue = item => item.reportRoi ?? item.roi;
 const floorLabel = pct(data.dayOneFloor,0);
+const effectiveMaterialLabel = `有效素材需消耗大于 ${money(data.effectiveMaterialRule.spend)}，且付费次数至少 ${num(data.effectiveMaterialRule.paidCount)} 次。`;
 function assessment(roi) {
   if (roi == null) return '<span class="change">待补首日</span>';
   const passed = data.meetsDayOne(roi);
@@ -380,30 +382,42 @@ function channels(item) {
     `<span class="channel-pill ${has(appearance, platform) ? appearance[platform] : 'neutral'}">${escape(reporting.platformLabel(platform))}</span>`).join('')}</span>`;
 }
 const includesTerm = (item, term) => [item.name,item.id,item.direction].some(s => s.toLocaleLowerCase().includes(term.trim().toLocaleLowerCase()));
+function effectiveMaterialBadge(item) {
+  return data.isEffectiveMaterial(item) ? pill('有效','mint') : pill('未达条件');
+}
+function overviewMaterials(scope) {
+  const matching = data.groupCreatives(scope.rows).filter(item => includesTerm(item,state.overviewSearch));
+  const effective = matching.filter(data.isEffectiveMaterial);
+  return { items:data.sorted(state.overviewEffectiveOnly ? effective : matching,state.overviewSort),
+    total:matching.length,effective:effective.length };
+}
 function rowMarkup(item, scope) {
   const halfDay = scope.reports.length === 1 && scope.reports[0].kind === 'unrestricted' && scope.rows.length === scope.reports[0].rows.length;
   return `<tr>
     <td><button class="material-cell" type="button" data-action="creative" data-value="${escape(item.id)}">
       ${materialImage(item)}<span><strong>${escape(item.name)}</strong><small>${escape(item.id)}</small></span></button></td>
     <td>${channels(item)}</td><td><span class="direction-chip">${escape(item.direction)}</span></td>
-    <td class="align-end spend-cell">${money(item.spend,scope.native ? 2 : 0)}</td>
+    <td class="align-end spend-cell">${money(item.spend,2)}</td>
+    <td class="align-end">${num(item.paidCount)}</td><td>${effectiveMaterialBadge(item)}</td>
     <td class="align-end"><span class="table-assessment">${pct(item.dayOneRoi)}${assessment(item.dayOneRoi)}</span></td>
     <td class="align-end">${money(item.paidCost,2)}</td>
     <td class="align-end">${halfDay ? num(item.registrations) : pct(roiValue(item))}</td></tr>`;
 }
 function overviewTable(scope) {
-  const creatives = data.sorted(data.groupCreatives(scope.rows).filter(item => includesTerm(item,state.overviewSearch)),state.overviewSort);
+  const { items:creatives,total,effective } = overviewMaterials(scope);
   const halfDay = scope.reports.length === 1 && scope.reports[0].kind === 'unrestricted' && scope.rows.length === scope.reports[0].rows.length;
   const foot = halfDay ? '付费成本采用不限报表原值。' :
     '首日底线 ≥ ' + floorLabel + '。按付费次数计算的平均成本为消耗 ÷ 付费次数。';
-  return `<section class="panel table-panel"><div class="panel-head"><div><h2>素材表现榜</h2><p>共 ${num(creatives.length)} 条素材</p></div>
-    <div class="controls">${search('overviewSearch', state.overviewSearch)}${sortSelector('overviewSort', state.overviewSort)}</div></div>
+  return `<section class="panel table-panel"><div class="panel-head"><div><h2>素材表现榜</h2><p>共 ${num(total)} 条素材 · ${num(effective)} 条有效</p>
+    <p>${effectiveMaterialLabel}</p></div><div class="controls">${search('overviewSearch', state.overviewSearch)}${sortSelector('overviewSort', state.overviewSort)}
+    <label class="check-chip"><input type="checkbox" id="overviewEffectiveOnly" data-field="overviewEffectiveOnly"${state.overviewEffectiveOnly ? ' checked' : ''}>仅看有效素材</label></div></div>
     ${creatives.length ? `<div class="table-scroll" tabindex="0" role="region" aria-label="素材表现榜">
       <table class="report-table"><thead><tr><th scope="col">素材</th><th scope="col">${scope.native ? '来源' : '平台'}</th><th scope="col">方向</th><th scope="col" class="align-end">消耗</th>
+      <th scope="col" class="align-end">付费次数</th><th scope="col">有效素材</th>
       <th scope="col" class="align-end">首日付费 ROI</th><th scope="col" class="align-end">付费成本</th>
       <th scope="col" class="align-end">${halfDay ? '注册数' : scope.native ? '7 日付费 ROI' : '7 日 ROI'}</th></tr></thead>
       <tbody>${creatives.slice(0,state.overviewLimit).map(item => rowMarkup(item,scope)).join('')}</tbody></table></div>` :
-      empty({ heading: '没有找到素材', note: '调整周期、平台或搜索条件，或导入投放明细。', level: 3 })}
+      empty({ heading: '没有找到素材', note: state.overviewEffectiveOnly ? '当前范围无有效素材，可调整筛选条件。' : '调整周期、平台或搜索条件，或导入投放明细。', level: 3 })}
     <div class="table-footer">
       <span>${foot}</span>
       <div class="controls">${creatives.length > state.overviewLimit ? button('显示更多','more-overview',{style:'text small'}) : ''}
@@ -522,13 +536,13 @@ function directionCard(item) {
 const productionScope = () => reporting.select(current(),data.period('month',state.keys.month),state.productionPlatform);
 const directionGroups = node => state.directionDimension === 'front' ? node.fronts : node.topics;
 const groupTitle = group => group.subtype ? group.subtype + ' · ' + group.name : group.name;
-const directionHeaders = ['素材数','有消耗素材','消耗','消耗占比','展示量','首日付费 ROI','付费次数','付费成本','7 日付费 ROI'];
+const directionHeaders = ['素材数','有消耗素材','有效素材数','消耗','消耗占比','展示量','首日付费 ROI','付费次数','付费成本','7 日付费 ROI'];
 function directionCells(group,total) {
   const s = group.stats;
-  return [num(group.count),num(group.active),money(s.count ? s.spend : null,2),
+  return [num(group.count),num(group.active),num(group.effective),money(s.count ? s.spend : null,2),
     pct(s.count && total > 0 ? s.spend / total : null,1),num(s.count ? s.impressions : null),
     pct(s.dayOneRoi),num(s.paidCount),money(s.paidCost,2),pct(roiValue(s))]
-    .map((value,index) => `<td class="align-end${index === 2 ? ' spend-cell' : ''}">${value}</td>`).join('');
+    .map((value,index) => `<td class="align-end${directionHeaders[index] === '消耗' ? ' spend-cell' : ''}">${value}</td>`).join('');
 }
 
 function directionBreakdown(node) {
@@ -552,9 +566,10 @@ function directionTable(scope, expand = false) {
   const total = reporting.totals(scope).spend;
   const chosen = expand ? tree.groups.find(item => item.name === state.primaryDirection) : null;
   const unclassified = tree.unclassified;
-  const remainder = unclassified.stats.count ? `<div class="table-footer"><span>原表中 ${num(unclassified.count)} 项未标一级方向，消耗 ${money(unclassified.stats.spend,2)}。</span></div>` : '';
+  const remainder = unclassified.stats.count ? `<div class="table-footer"><span>原表中 ${num(unclassified.count)} 条素材未标一级方向，其中 ${num(unclassified.effective)} 条有效，消耗 ${money(unclassified.stats.spend,2)}。</span></div>` : '';
   return `<section class="panel table-panel direction-table"><div class="panel-head"><div><h2>已投素材方向</h2>
-    <p>${expand ? '展开一级方向，查看二级方向和前帧跑量。' : '按素材命名中的一级方向汇总。'}</p></div>
+    <p>${expand ? '展开一级方向，查看二级方向和前帧跑量。' : '按素材命名中的一级方向汇总。'}</p>
+    <p>${effectiveMaterialLabel}</p></div>
     ${expand ? platformSelector('productionPlatform',state.productionPlatform) : ''}</div>
     <div class="table-scroll" role="region" tabindex="0" aria-label="一级方向汇总"><table class="report-table direction-summary-table">
     <thead><tr><th scope="col">一级方向</th>${directionHeaders.map(label => `<th scope="col" class="align-end">${label}</th>`).join('')}</tr></thead>
@@ -839,13 +854,14 @@ function viewDirectionItems(key) {
     const values = [money(item.spend,2),num(item.impressions),pct(item.ctr),pct(item.dayOneRoi),num(item.registrations),
       money(item.registrationCost,2),num(item.paidCount),money(item.paidAmount,2),money(item.paidCost,2),pct(roiValue(item))];
     return `<tr><th scope="row"><strong>${escape(item.name)}</strong><small>${escape(item.id)}</small></th><td>${channels(item)}</td>
+      <td>${effectiveMaterialBadge(item)}</td>
       ${values.map(value => `<td class="align-end">${value}</td>`).join('')}
       <td>${external('原视频',getNote(item.id).url || item.url,'text small') || '—'}</td></tr>`;
   }).join('');
   openModal(state.primaryDirection + ' / ' + groupTitle(group),`<div class="direction-materials">
-    <p class="modal-help">${data.periodLabel('month',state.keys.month)} · ${num(items.length)} 条素材 · ${num(group.active)} 条有消耗 · ${money(group.stats.spend,2)}</p>
+    <p class="modal-help">${data.periodLabel('month',state.keys.month)} · ${num(items.length)} 条素材 · ${num(group.active)} 条有消耗 · ${num(group.effective)} 条有效 · ${money(group.stats.spend,2)}</p>
     <div class="table-scroll" role="region" tabindex="0" aria-label="方向素材明细"><table class="report-table direction-material-table">
-      <thead><tr><th scope="col">素材</th><th scope="col">来源</th>${headers.map(label => `<th scope="col" class="align-end">${label}</th>`).join('')}
+      <thead><tr><th scope="col">素材</th><th scope="col">来源</th><th scope="col">有效素材</th>${headers.map(label => `<th scope="col" class="align-end">${label}</th>`).join('')}
       <th scope="col">预览</th></tr></thead><tbody>${rows}</tbody></table></div>
     <p class="native-caption">有付费次数时，付费成本按消耗 ÷ 付费次数计算。${reportedCost}</p></div>`,{
       wide:true,footer:button('导出本组明细','export-direction',{style:'left-action',symbol:'download',value:key})
@@ -1031,7 +1047,7 @@ function importDialog(kind) {
 
 function exportPeriod() {
   const scope = selection('overview');
-  const items = data.sorted(data.groupCreatives(scope.rows).filter(item => includesTerm(item,state.overviewSearch)),state.overviewSort);
+  const { items } = overviewMaterials(scope);
   if (scope.native) {
     downloadFile('萌宠素材汇总-' + scope.range.start + '.csv',reporting.snapshot(items,scopeTitle(scope)),'text/csv;charset=utf-8');
     notify('已导出 ' + num(items.length) + ' 条素材。');
@@ -1190,7 +1206,7 @@ view.addEventListener('change',event => {
   const field = event.target.dataset.field;
   if (!field) return;
   if (field.startsWith('period-')) state.keys[field.slice(7)] = event.target.value;
-  else if (field === 'compare') state.compare = event.target.checked;
+  else if (event.target.type === 'checkbox') state[field] = event.target.checked;
   else state[field] = event.target.value;
   state.overviewLimit = 8;
   state.libraryLimit = 12;

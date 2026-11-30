@@ -98,7 +98,8 @@ const PetReports = (() => {
     }
     const summarize = group => {
       const items = data.groupCreatives(group.rows);
-      return { ...group,stats:data.stats(group.rows),count:items.length,active:items.filter(item => item.spend > 0).length };
+      return { ...group,stats:data.stats(group.rows),count:items.length,active:items.filter(item => item.spend > 0).length,
+        effective:items.filter(data.isEffectiveMaterial).length };
     };
     const bySpend = buckets => [...buckets.values()].map(summarize).sort((a,b) =>
       b.stats.spend - a.stats.spend || a.name.localeCompare(b.name,'zh-CN'));
@@ -283,9 +284,9 @@ const PetReports = (() => {
     const money = value => value == null ? '' : value.toFixed(2);
     const lines = items.map(item => [caption,item.id,item.name,item.channels.map(platformLabel).join(' / '),item.direction,
       money(item.spend),pct(item.dayOneRoi),money(item.paidCost),item.impressions,pct(item.ctr),item.registrations ?? '',money(item.registrationCost),
-      pct(item.reportRoi ?? item.roi),money(item.paidAmount),item.paidCount ?? '',item.url]);
+      pct(item.reportRoi ?? item.roi),money(item.paidAmount),item.paidCount ?? '',item.url,data.isEffectiveMaterial(item) ? '是' : '否']);
     const header = ['统计范围','素材ID','素材名称','来源','方向','消耗','首日付费ROI','付费成本','展示量','点击率','注册数','注册成本','7日付费ROI（有报表值部分）',
-      '付费金额','付费次数','素材预览'];
+      '付费金额','付费次数','素材预览','有效素材'];
     return '\uFEFF' + [header,...lines].map(line => line.map(value => data.csvCell(value,true)).join(',')).join('\r\n') + '\r\n';
   }
 
