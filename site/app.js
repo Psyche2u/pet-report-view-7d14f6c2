@@ -1,0 +1,1266 @@
+'use strict';
+
+const view = document.querySelector('#view');
+const main = document.querySelector('#main');
+const dialog = document.querySelector('#modal');
+const toast = document.querySelector('#toast');
+const announcements = document.querySelector('#announcements');
+const data = PetData;
+const reporting = PetReports;
+const readOnly = document.body.classList.contains('read-only');
+const editActions = new Set(['import','template','restore','export-all','export-backup','export-period','export-direction',
+  'add-direction','edit-direction','add-okr','edit-okr','add-kr','remove-kr','edit-review','edit-note','rules']);
+const storageKey = 'pet-review.v1.actual';
+const heroAsset = 'assets/hero.webp';
+const launchLabel = new Intl.DateTimeFormat('zh-CN',{dateStyle:'long',timeZone:'UTC'}).format(new Date(data.launch));
+const pages = {
+  overview: '投放总览', library: '爆款素材库', production: '素材产出方向',
+  review: '周月复盘', okr: '月度 OKR', data: readOnly ? '报表来源' : '数据管理'
+};
+const rangeModes = { week: '按周', month: '按月', quarter: '按季度', report: '按报表' };
+const defaultModes = { overview: 'month', library: 'month', review: 'month' };
+const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+const hashPage = () => has(pages, location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
+function load(fallback) {
+  if (readOnly) return fallback;
+  try {
+    const value = localStorage.getItem(storageKey);
+    return value === null ? fallback : JSON.parse(value);
+  } catch {
+    return fallback;
+  }
+}
+
+const embedded = document.querySelector('#embedded-workspace');
+const supplied = embedded ? JSON.parse(embedded.textContent) : null;
+const withdrawn = JSON.parse(document.querySelector('#withdrawn-sources')?.textContent ?? '[]');
+const isWithdrawn = name => withdrawn.some(suffix => String(name ?? '').endsWith(suffix));
+
+function hydrate(saved) {
+  const rules = Object.fromEntries(Object.keys(data.emptyRules).map(mode => {
+    const rule = saved.rules?.[mode];
+    const spend = saved.customRules ? rule?.spend ?? null : null;
+    const paidCost = saved.customRules ? rule?.paidCost ?? null : null;
+    return [mode,spend == null && paidCost == null ? null : {spend,paidCost}];
+  }));
+  const packaged = (supplied?.reports ?? []).filter(report => !isWithdrawn(report.fileName));
+  const retained = reporting.reports(saved).filter(report => !isWithdrawn(report.fileName) && !packaged.some(item =>
+    item.id === report.id && item.fileName === report.fileName && item.metricVersion > (report.metricVersion ?? 1)));
+  return { ...saved, rules, reports:data.mergeBy(packaged,retained,report => report.id).map(report =>
+    report.cutoff === undefined && /\d点\d/.test(report.fileName) ? reporting.restore([report])[0] : report) };
+}
+
+const savedWorkspace = load(data.empty());
+let workspace = hydrate(savedWorkspace);
+let unsavedWorkspace = false;
+if (reporting.reports(savedWorkspace).some(report => isWithdrawn(report.fileName))) unsavedWorkspace = !persist(workspace);
+const state = {
+  page: hashPage(), modes: { ...defaultModes },
+  keys: {},
+  platform: 'all', reviewPlatform: 'all', libraryPlatform: 'all', direction: 'all',
+  compare: true, overviewSearch: '', overviewSort: 'spend', overviewLimit: 8,
+  librarySearch: '', librarySort: 'spend', libraryLimit: 12, libraryList:'candidates', productionStatus:'all',
+  productionPlatform:'all', primaryDirection:'', directionDimension:'topic'
+};
+const current = () => workspace;
+
+function persist(value) {
+  if (readOnly) return false;
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(value));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function setDates(primaryDate) {
+  const latest = primaryDate || reporting.newestDate(workspace) || data.today();
+  const first = latest >= data.launch ? latest : data.launch;
+  for (const mode of Object.keys(data.modes)) state.keys[mode] = data.keyFor(mode, first);
+  state.keys.report = latestReports()[0]?.id ?? '';
+}
+setDates();
+
+function resetFilters(primaryDate) {
+  state.platform = state.reviewPlatform = state.libraryPlatform = state.direction = state.productionStatus = state.productionPlatform = 'all';
+  state.primaryDirection = '';
+  state.directionDimension = 'topic';
+  state.overviewSearch = state.librarySearch = '';
+  state.overviewLimit = 8;
+  state.libraryLimit = 12;
+  state.libraryList = 'candidates';
+  for (const page of ['overview','library']) {
+    if (state.modes[page] === 'report') state.modes[page] = 'month';
+  }
+  setDates(primaryDate);
+}
+
+function changeWorkspace(change) {
+  const base = unsavedWorkspace ? workspace : hydrate(load(workspace));
+  workspace = hydrate({ ...change(base), updated:new Date().toISOString() });
+  unsavedWorkspace = !persist(workspace);
+  return !unsavedWorkspace;
+}
+
+const escape = value => String(value ?? '').replace(/[&<>"']/g, character =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
+const icon = (name, className = '') => `<svg class="icon ${className}" aria-hidden="true"><use href="#i-${name}"></use></svg>`;
+const button = (label, action, { style = '', symbol = '', id = '', value = '', className = '' } = {}) =>
+  readOnly && editActions.has(action) ? '' :
+    `<button type="button" class="button ${style} ${className}" data-action="${action}"${id ? ` id="${id}"` : ''}${value ? ` data-value="${escape(value)}"` : ''}>${symbol ? icon(symbol) : ''}${escape(label)}</button>`;
+const external = (label, url, style = 'text') => data.safeUrl(url) ?
+  `<a class="button ${style}" href="${escape(data.safeUrl(url))}" target="_blank" rel="noopener noreferrer">${icon('link')}${escape(label)}</a>` : '';
+const formatter = new Map();
+function num(value, digits = 0) {
+  if (value === null || value === undefined) return '—';
+  if (!formatter.has(digits)) formatter.set(digits, new Intl.NumberFormat('zh-CN', {
+    minimumFractionDigits: digits, maximumFractionDigits: digits
+  }));
+  return formatter.get(digits).format(value);
+}
+const money = (value, digits = 0) => value == null ? '—' : '¥' + num(value, digits);
+const shortMoney = value => value == null ? '—' : value >= 10000 ? '¥' + num(value / 10000, value >= 1000000 ? 0 : 2) + '万' : money(value);
+const pct = (ratio, digits = 2) => ratio == null ? '—' : num(ratio * 100, digits) + '%';
+const notable = amount => Number.isInteger(amount) ? num(amount) : num(amount, 2).replace(/0$/, '');
+const rangeText = range => range.start.replaceAll('-', '.') + ' – ' + range.end.replaceAll('-', '.');
+const roiValue = item => item.reportRoi ?? item.roi;
+const floorLabel = pct(data.dayOneFloor,0);
+function assessment(roi) {
+  if (roi == null) return '<span class="change">待补首日</span>';
+  const passed = data.meetsDayOne(roi);
+  return `<span class="change ${passed ? 'good' : 'bad'}">${passed ? '首日达标' : '低于底线'}</span>`;
+}
+function latestReports() { return reporting.activeReports(current()).sort(reporting.sortReports); }
+function modeOptions(page, regular) {
+  return page !== 'review' && latestReports().length ? [...regular,'report'] : regular;
+}
+function selection(page) {
+  const mode = state.modes[page];
+  const exact = mode === 'report' ? latestReports().find(item => item.id === state.keys.report) ?? latestReports()[0] : null;
+  const resolved = mode === 'report' && !exact ? 'month' : mode;
+  const key = exact ? exact.id : state.keys[resolved];
+  const range = exact ? { start:exact.start,end:exact.end } : data.projectRange(data.period(resolved,key));
+  const platform = state[{ overview:'platform',library:'libraryPlatform',review:'reviewPlatform' }[page]];
+  const scope = reporting.select(current(),range,platform,exact?.id);
+  return { ...scope, mode:resolved,key,range,exact,platform, native:scope.reports.length > 0 || scope.excluded.length > 0 };
+}
+const scopeTitle = scope => scope.exact ? reporting.reportLabel(scope.exact,true) : rangeText(scope.range);
+function overviewRange(scope) {
+  const [report] = scope.reports;
+  if (scope.exact) return scopeTitle(scope);
+  if (scope.reports.length === 1 && scope.rows.length === report.rows.length) return reporting.dayLabel(report,true) + ' · 报表覆盖';
+  const last = scope.reports.at(-1);
+  return scopeTitle(scope) + (last?.cutoff ? ' · ' + reporting.dayLabel(last) : '');
+}
+const ruleMode = scope => scope.mode !== 'report' ? scope.mode : data.days(scope.range.start,scope.range.end) <= 7 ? 'week' : 'month';
+const metricDefinitions = [
+  { key: 'spend', name: '素材消耗', icon: 'wallet', tint: '', get: item => item.count ? item.spend : null,
+    fmt: value => value >= 10000000 ? shortMoney(value) : money(value) },
+  { key: 'dayOneRoi', name: '首日付费 ROI', icon: 'target', tint: 'mint', get: item => item.dayOneRoi, fmt: pct, points: true },
+  { key: 'paidCost', name: '平均每次付费成本', icon: 'coin', tint: 'peach', get: item => item.paidCost, fmt: value => money(value,2), lower: true },
+  { key: 'ctr', name: '点击率 CTR', icon: 'pointer', tint: 'rose', get: item => item.ctr, fmt: pct, points: true }
+];
+
+function select(label, id, choices, value, { symbol = '', className = '' } = {}) {
+  return `<label class="field-select ${symbol ? 'has-leading' : ''} ${className}">
+    <span class="sr-only">${escape(label)}</span>
+    ${symbol ? icon(symbol, 'select-leading') : ''}
+    <select id="${id}" data-field="${id}">${choices.map(([key, text]) =>
+      `<option value="${escape(key)}"${key === value ? ' selected' : ''}>${escape(text)}</option>`).join('')}</select>${icon('chevron', 'select-chevron')}
+  </label>`;
+}
+
+function modeSelector(page, modes = ['week', 'month']) {
+  return `<div class="segmented" role="group" aria-label="统计粒度">${modeOptions(page,modes).map(mode =>
+    `<button type="button" id="grain-${mode}" data-action="grain" data-value="${mode}" aria-pressed="${state.modes[page] === mode}">${rangeModes[mode]}</button>`
+  ).join('')}</div>`;
+}
+
+function periodSelector(mode) {
+  const selected = state.keys[mode];
+  if (mode === 'report') {
+    const items = latestReports();
+    return select('选择报表','period-report',items.map(item => [item.id,reporting.reportLabel(item,true)]),
+      selected || items[0]?.id,{ symbol:'calendar',className:'period-select report-select' });
+  }
+  const editable = ['production','okr','review'].includes(state.page);
+  const items = data.periodChoices(mode, current(), selected, editable);
+  return select('选择周期', 'period-' + mode, items.map(key => [key, data.periodLabel(mode, key)]), selected,
+    { symbol: 'calendar', className: 'period-select' });
+}
+
+function platformSelector(id, value) {
+  const list = reporting.platforms(current()).sort((a,b) => {
+    const first = Object.keys(data.platforms);
+    return (first.indexOf(a) + 4) % 4 - (first.indexOf(b) + 4) % 4 || a.localeCompare(b, 'zh-CN');
+  });
+  return select('投放平台', id, [['all',latestReports().length ? '全部来源' : '全部平台'], ...list.map(name => [name,reporting.platformLabel(name)])], value, { symbol: 'filter' });
+}
+
+function search(id, value) {
+  return `<label class="search">${icon('search')}<span class="sr-only">搜索素材</span><input type="search" id="${id}" data-search="${id}" autocomplete="off" value="${escape(value)}" placeholder="搜索素材名称 / ID"></label>`;
+}
+
+const sortOptions = [['spend','消耗最高'],['dayOneRoi','首日 ROI 最高'],['paidCost','付费成本最低'],['roi','7 日 ROI 最高'],['ctr','点击率最高']];
+function sortSelector(id, value) {
+  return select('排序方式',id,sortOptions,value);
+}
+
+function pageTitle(name, description, symbol) {
+  return `<div class="page-title"><span class="page-emblem">${icon(symbol)}</span><div><h1>${name}</h1><p>${description}</p></div></div>`;
+}
+
+function empty({ heading, note, symbol = 'image', cta = '', style = '', level = 2 }) {
+  return `<div class="empty ${style}">${icon(symbol)}<h${level}>${heading}</h${level}><p>${note}</p>${cta}</div>`;
+}
+
+function changeBadge(metric, value, old) {
+  if (value === null || old === null || (!metric.points && old === 0)) return '<span>暂无上期对比</span>';
+  const raw = metric.points ? (value - old) * 100 : (value / old - 1) * 100;
+  const variation = Number(raw.toFixed(metric.points ? 2 : 1));
+  if (variation === 0) return '<span class="change">持平</span>';
+  const improved = metric.lower ? variation < 0 : variation > 0;
+  return `<span class="change ${improved ? 'good' : 'bad'}">${icon(variation > 0 ? 'up' : 'down')}${variation > 0 ? '+' : '−'}${num(Math.abs(variation), metric.points ? 2 : 1)}${metric.points ? ' pp' : '%'}</span>`;
+}
+
+function comparisonCaption(mode) { return mode === 'week' ? '较上周' : '较上月'; }
+
+function kpiCards(active, prior, mode) {
+  return `<div class="stats-grid">${metricDefinitions.map(metric => {
+    const value = metric.get(active);
+    const old = metric.get(prior);
+    const available = value !== null && old !== null && (metric.points || old > 0);
+    return `<article class="stat"><div class="stat-top"><span class="stat-icon ${metric.tint}">${icon(metric.icon)}</span><span class="stat-label">${metric.name}</span></div>
+        <p class="stat-value">${metric.fmt(value)}</p><div class="stat-bottom">${metric.key === 'dayOneRoi' ?
+          assessment(value) + '<span>底线 ≥ ' + floorLabel + '</span>' : state.compare ?
+          changeBadge(metric, value, old) + (available ? `<span>${comparisonCaption(mode)}</span>` : '') :
+          `<span>${mode === 'week' ? '本周' : '本月'}</span>`}</div></article>`;
+  }).join('')}</div>`;
+}
+
+function reportKpis(scope) {
+  const summary = reporting.totals(scope);
+  const hasRows = scope.rows.length > 0;
+  const exact = scope.reports.length === 1 && scope.reports[0].rows.length === scope.rows.length ? scope.reports[0] : null;
+  const items = data.groupCreatives(scope.rows);
+  const halfDay = exact?.kind === 'unrestricted';
+  const tencent = scope.reports.filter(report => report.kind === 'tencent');
+  const tencentOnly = tencent.length === 1 && scope.rows.filter(row => row.dayOneRevenue != null).length === 0;
+  const dayOneRoi = tencentOnly ? reporting.totals({rows:tencent[0].rows,reports:tencent}).dayOneRoi : summary.dayOneRoi;
+  const assessedSource = tencentOnly ? (exact ? '综合归因' : reporting.dayLabel(tencent[0]) + ' 腾讯') : '';
+  const fourth = exact?.kind === 'tencent' ? ['付费次数',num(summary.paidCount),'pointer','rose','报表统计'] :
+    halfDay ? ['注册数',num(summary.registrations),'pointer','rose','原报表注册数'] :
+      ['首日达标素材',dayOneRoi !== null ? num(items.filter(item => data.meetsDayOne(item.dayOneRoi)).length) : '—','flame','rose','按素材 ID 去重'];
+  const cards = [
+    ['素材消耗',hasRows ? money(summary.spend,2) : '—','wallet','',exact?.cutoff ? '截至 ' + exact.cutoff : exact?.partial ? '上半天' : '已导入区间'],
+    ['首日付费 ROI',pct(dayOneRoi),'target','mint',assessment(dayOneRoi) + '<span>底线 ≥ ' + floorLabel + (assessedSource ? ' · ' + assessedSource : '') + '</span>'],
+    [halfDay ? '付费成本' : '平均每次付费成本',money(summary.paidCost,2),'coin','peach',
+      halfDay ? '不限报表值' : (assessedSource && !exact ? assessedSource + ' · ' : '') + '消耗 ÷ 付费次数'],
+    fourth
+  ];
+  return `<div class="stats-grid report-stats">${cards.map(([name,value,symbol,tint,detail]) =>
+    `<article class="stat"><div class="stat-top"><span class="stat-icon ${tint}">${icon(symbol)}</span><span class="stat-label">${name}</span></div>
+      <p class="stat-value">${value}</p><div class="stat-bottom">${detail.startsWith('<') ? detail : '<span>' + detail + '</span>'}</div></article>`).join('')}</div>`;
+}
+
+function reportPanel(scope, lead = '') {
+  const total = reporting.totals(scope);
+  const dailyCount = scope.rows.length - scope.reports.reduce((sum,report) => sum + report.rows.length,0);
+  const coverage = scope.reports.map(report => {
+    const s = reporting.totals({rows:report.rows,reports:[report]});
+    const detail = report.kind === 'tencent' ? '首日付费 ROI ' + pct(s.dayOneRoi) + ' · 平均每次付费成本 ' + money(s.paidCost,2) :
+      '付费成本 ' + money(s.paidCost,2) + ' · 注册 ' + num(s.registrations) + ' · 注册成本 ' + money(s.registrationCost,2);
+    return `<li class="report-source"><div class="source-row"><div><strong>${reporting.reportLabel(report)}</strong><p>${detail}</p></div>
+      <div class="source-values"><strong>${money(s.spend,2)}</strong>${scope.exact ? '' :
+        button('查看报表','focus-report',{style:'text small',value:report.id})}</div></div>
+      <div class="source-track" aria-hidden="true"><span style="width:${total.spend > 0 ? Math.max(0, Math.min(100,100 * s.spend / total.spend)) : 0}%"></span></div></li>`;
+  }).join('');
+  const excluded = scope.excluded.map(({report,crossBoundary}) =>
+    `<div class="coverage-note"><div><strong>${reporting.reportLabel(report)}</strong>
+      <p>${crossBoundary ? '区间跨出所选周期，需在原区间查看。' : '与已计入的报表区间重叠。'}</p></div>
+      ${button('查看报表','focus-report',{style:'text small',value:report.id})}</div>`).join('');
+  return `<section class="panel coverage-panel"><div class="panel-head"><div><h2>报表覆盖</h2>
+    <p>${lead || '金额按已导入区间统计'}</p></div></div><div class="coverage-body">
+    ${coverage ? `<ul class="report-sources">${coverage}</ul>` : ''}
+    ${dailyCount > 0 ? `<p class="coverage-foot">另计入 ${num(dailyCount)} 条逐日素材记录。</p>` : ''}
+    ${excluded}${scope.overriddenDays ? `<p class="coverage-foot">${num(scope.overriddenDays)} 条逐日记录与原始报表重叠，本次使用报表汇总。</p>` : ''}
+    ${scope.reports.some(report => report.start !== report.end) ? '<p class="coverage-foot">多日区间为整段汇总。逐日趋势需要按天导出的明细。</p>' : ''}
+    </div></section>`;
+}
+
+function linePath(points) {
+  return points.map(([x, y], index) => {
+    if (!index) return 'M ' + x + ' ' + y;
+    const [px, py] = points[index - 1];
+    const middle = (px + x) / 2;
+    return ' C ' + middle + ' ' + py + ' ' + middle + ' ' + y + ' ' + x + ' ' + y;
+  }).join('');
+}
+
+function chart(rows, oldRows, mode, range, previous) {
+  const applied = data.buckets(mode, range);
+  const preceding = data.buckets(mode, previous);
+  const daily = applied.map(item => data.stats(data.filter(rows, item)).spend);
+  const prior = preceding.map(item => data.stats(data.filter(oldRows, item)).spend);
+  const showPrevious = state.compare && oldRows.length > 0;
+  const legend = rows.length ? `<div class="chart-legend"><span><i></i>本期</span>${showPrevious ?
+    '<span class="previous"><i></i>上期</span>' : ''}</div>` : '';
+  const header = `<div class="panel-head"><div><h2>消耗趋势</h2><p>${mode === 'week' ? '按日汇总' : '按自然周汇总 · 跨月周仅计本月'}</p></div>${legend}</div>`;
+  if (!rows.length) return `<section class="panel">${header}${empty({ heading: '暂无趋势数据', note: '选择其他周期或导入该周期的投放明细。', symbol: 'trend', style: 'small', level: 3 })}</section>`;
+
+  const maximum = Math.max(1, ...daily, ...(showPrevious ? prior : []));
+  const power = Math.pow(10, Math.floor(Math.log10(maximum / 4)));
+  const step = ([1, 2, 2.5, 5, 10].find(factor => factor * power >= maximum / 4) ?? 10) * power;
+  const top = step * 4;
+  const xAt = index => 30 + (index / Math.max(1, applied.length - 1)) * 580;
+  const yAt = value => (1 - value / top) * 180;
+  const points = daily.map((value, index) => [xAt(index), yAt(value)]);
+  const oldPoints = prior.slice(0, applied.length).map((value, index) => [xAt(index), yAt(value)]);
+  const grid = [0, 1, 2, 3, 4].map(index => `<line class="chart-grid" x1="0" x2="640" y1="${index * 45}" y2="${index * 45}"/>`).join('');
+  const axis = [4, 3, 2, 1, 0].map(index => {
+    const value = index * step;
+    const label = value >= 10000 ? notable(value / 10000) + '万' : Number.isInteger(value) ? num(value) : notable(value);
+    return `<span>${label}</span>`;
+  }).join('');
+  const xLabels = applied.map((item, index) =>
+    `<span style="left:${xAt(index) / 6.4}%">${data.shortDay(item.start)}</span>`).join('');
+  const accessiblePoints = points.map(([x, y], index) => {
+    const bucket = applied[index];
+    const dateLabel = data.shortDay(bucket.start) + (bucket.start === bucket.end ? '' : '–' + data.shortDay(bucket.end));
+    const currentLabel = dateLabel + ' 消耗 ' + money(daily[index]);
+    const old = showPrevious && prior[index] !== undefined ? '，上期对应区间 ' + money(prior[index]) : '';
+    return `<span class="chart-point" role="img" aria-label="${currentLabel + old}" tabindex="0" style="left:${x / 6.4}%;top:${y / 1.8}%">
+      <i aria-hidden="true"></i><span aria-hidden="true">${currentLabel}</span></span>`;
+  }).join('');
+  const currentPath = linePath(points);
+  const area = currentPath + ' L ' + points.at(-1)[0] + ' 180 L ' + points[0][0] + ' 180 Z';
+  return `<section class="panel">${header}<div class="trend-body"><div class="trend-graph">
+    <div class="axis-values" aria-hidden="true">${axis}</div><div class="chart-main">
+      <svg class="chart-svg" viewBox="0 0 640 180" preserveAspectRatio="none" aria-hidden="true">
+        <defs><linearGradient id="area-color" x1="0" x2="0" y1="0" y2="1" gradientUnits="objectBoundingBox"><stop offset="0" stop-color="#ab88ff" stop-opacity=".37"/><stop offset="1" stop-color="#e5dafa" stop-opacity=".27"/></linearGradient></defs>
+        ${grid}<path d="${area}" fill="url(#area-color)"/>
+        ${showPrevious ? `<path class="chart-line chart-previous" d="${linePath(oldPoints)}"/>` : ''}
+        <path class="chart-line" d="${currentPath}"/>
+      </svg><div style="position:absolute;inset:0 0 1.12rem">${accessiblePoints}</div><div class="axis-dates" aria-hidden="true">${xLabels}</div>
+    </div></div></div></section>`;
+}
+
+function platformMix(rows, stats, native = false) {
+  const mix = data.platformMix(rows);
+  const extras = ['#7aa3dc','#df89a6','#b790d5','#8aae74','#e89483'];
+  let position = 0;
+  const entries = mix.map(([name, spend], index) => {
+    const color = has(data.platforms, name) ? data.platforms[name].color : extras[index % extras.length];
+    const ratio = spend / stats.spend;
+    const start = position * 100;
+    position += ratio;
+    return { name:reporting.platformLabel(name), spend, color, ratio, segment: color + ' ' + start + '% ' + position * 100 + '%' };
+  });
+  const note = rows.some(row => row.platform === '不限报表') ? '不限报表按来源单列' : '按消耗金额占比';
+  return `<section class="panel"><div class="panel-head tight"><div><h2>${native ? '来源消耗分布' : '平台消耗分布'}</h2><p>${note}</p></div></div>
+    ${entries.length ? `<div class="mix-body"><div class="donut" style="--slices:conic-gradient(${entries.map(item => item.segment).join(',')})" aria-hidden="true">
+      <div class="donut-center"><span>总消耗</span><strong>${shortMoney(stats.spend)}</strong></div></div>
+      <ul class="mix-list">${entries.map(item => `<li><span class="mix-dot" style="--dot:${item.color}"></span><span class="mix-name" title="${escape(item.name)}">${escape(item.name)}</span>
+        <span class="mix-money">${shortMoney(item.spend)}</span><strong>${pct(item.ratio, 1)}</strong></li>`).join('')}</ul></div>` :
+      empty({ heading: '暂无平台消耗', note: '该统计范围内没有消耗记录。', symbol: 'wallet', style: 'small', level: 3 })}</section>`;
+}
+
+function coverName(item) {
+  return data.safeUrl(item.cover);
+}
+function materialImage(item, css = 'thumb', slot = '', eager = false) {
+  const url = coverName(item);
+  return `<span class="${css}">
+    ${icon(item.url ? 'video' : 'image')}${url ? `<img src="${escape(url)}" alt=""${eager ? '' : ' loading="lazy"'} referrerpolicy="no-referrer">` : ''}${slot}</span>`;
+}
+function channels(item) {
+  const appearance = { '巨量引擎': 'douyin', '腾讯广告': 'tencent', '腾讯广告3.0': 'tencent', '快手磁力': 'kuaishou' };
+  return `<span class="channel-pills">${item.channels.map(platform =>
+    `<span class="channel-pill ${has(appearance, platform) ? appearance[platform] : 'neutral'}">${escape(reporting.platformLabel(platform))}</span>`).join('')}</span>`;
+}
+const includesTerm = (item, term) => [item.name,item.id,item.direction].some(s => s.toLocaleLowerCase().includes(term.trim().toLocaleLowerCase()));
+function rowMarkup(item, scope) {
+  const halfDay = scope.reports.length === 1 && scope.reports[0].kind === 'unrestricted' && scope.rows.length === scope.reports[0].rows.length;
+  return `<tr>
+    <td><button class="material-cell" type="button" data-action="creative" data-value="${escape(item.id)}">
+      ${materialImage(item)}<span><strong>${escape(item.name)}</strong><small>${escape(item.id)}</small></span></button></td>
+    <td>${channels(item)}</td><td><span class="direction-chip">${escape(item.direction)}</span></td>
+    <td class="align-end spend-cell">${money(item.spend,scope.native ? 2 : 0)}</td>
+    <td class="align-end"><span class="table-assessment">${pct(item.dayOneRoi)}${assessment(item.dayOneRoi)}</span></td>
+    <td class="align-end">${money(item.paidCost,2)}</td>
+    <td class="align-end">${halfDay ? num(item.registrations) : pct(roiValue(item))}</td></tr>`;
+}
+function overviewTable(scope) {
+  const creatives = data.sorted(data.groupCreatives(scope.rows).filter(item => includesTerm(item,state.overviewSearch)),state.overviewSort);
+  const halfDay = scope.reports.length === 1 && scope.reports[0].kind === 'unrestricted' && scope.rows.length === scope.reports[0].rows.length;
+  const foot = halfDay ? '付费成本采用不限报表原值。' :
+    '首日底线 ≥ ' + floorLabel + '。按付费次数计算的平均成本为消耗 ÷ 付费次数。';
+  return `<section class="panel table-panel"><div class="panel-head"><div><h2>素材表现榜</h2><p>共 ${num(creatives.length)} 条素材</p></div>
+    <div class="controls">${search('overviewSearch', state.overviewSearch)}${sortSelector('overviewSort', state.overviewSort)}</div></div>
+    ${creatives.length ? `<div class="table-scroll" tabindex="0" role="region" aria-label="素材表现榜">
+      <table class="report-table"><thead><tr><th scope="col">素材</th><th scope="col">${scope.native ? '来源' : '平台'}</th><th scope="col">方向</th><th scope="col" class="align-end">消耗</th>
+      <th scope="col" class="align-end">首日付费 ROI</th><th scope="col" class="align-end">付费成本</th>
+      <th scope="col" class="align-end">${halfDay ? '注册数' : scope.native ? '7 日付费 ROI' : '7 日 ROI'}</th></tr></thead>
+      <tbody>${creatives.slice(0,state.overviewLimit).map(item => rowMarkup(item,scope)).join('')}</tbody></table></div>` :
+      empty({ heading: '没有找到素材', note: '调整周期、平台或搜索条件，或导入投放明细。', level: 3 })}
+    <div class="table-footer">
+      <span>${foot}</span>
+      <div class="controls">${creatives.length > state.overviewLimit ? button('显示更多','more-overview',{style:'text small'}) : ''}
+      ${creatives.length ? button(scope.native ? '导出素材汇总' : '导出投放明细','export-period',{style:'small',symbol:'download'}) : ''}
+      ${button('查看爆款素材库','to-library',{style:'soft small',symbol:'flame'})}</div></div></section>`;
+}
+
+function renderOverview() {
+  const scope = selection('overview');
+  const { mode,key,range,rows } = scope;
+  const oldRange = scope.exact ? null : data.previous(mode,key);
+  const priorScope = oldRange && oldRange.end >= data.launch ? reporting.select(current(),oldRange,state.platform) : null;
+  const oldRows = priorScope && !priorScope.reports.length && !priorScope.excluded.length ? priorScope.rows : [];
+  const now = reporting.totals(scope);
+  return `<section class="hero"><h1>萌宠项目复盘看板</h1><p>${launchLabel}开投</p>
+      <img class="hero-art" src="${heroAsset}" alt="" fetchpriority="high"></section>
+    <div class="section-toolbar"><div class="section-title"><h2>投放总览</h2><p>${overviewRange(scope)}</p></div>
+      <div class="controls">${modeSelector('overview')}${periodSelector(mode)}${scope.exact ? '' : platformSelector('platform',state.platform)}
+      ${scope.native || !priorScope ? '' : `<label class="check-chip"><input type="checkbox" id="compare" data-field="compare" ${state.compare ? 'checked' : ''}>环比</label>`}</div></div>
+    ${scope.native ? reportKpis(scope) : kpiCards(now,data.stats(oldRows),mode)}
+    <div class="analysis-grid">${scope.native ? reportPanel(scope) : chart(rows,oldRows,mode,range,oldRange)}${platformMix(rows,now,scope.native)}</div>
+    ${overviewTable(scope)}`;
+}
+
+function creativePreview(item, highlight) {
+  const note = getNote(item.id);
+  const override = data.safeUrl(note.url);
+  const source = /\.(?:mp4|mov|webm|m4v)(?:$|[?#])/i.test(override) ? override : data.safeUrl(item.url);
+  const badge = `<span class="hit-label">${icon('flame')}${highlight}</span>`;
+  if (!source) return materialImage(item,'cover-image',badge + '<span class="missing-preview">暂无视频链接</span>');
+  const preview = new URL(source);
+  if (!preview.hash) preview.hash = 't=0.1';
+  const cover = coverName(item);
+  return `<div class="creative-preview">
+    <video src="${escape(preview.href)}" playsinline preload="metadata"${cover ? ` poster="${escape(cover)}"` : ''}
+      aria-label="${escape(item.name)}" tabindex="-1"></video>
+    <button class="preview-trigger" type="button" data-action="play-preview" aria-label="播放 ${escape(item.name)}">
+      <span class="preview-play">${icon('play')}</span></button>
+    <div class="preview-error" data-preview-error hidden><span>视频预览暂不可用</span>${external('打开原视频',source,'small')}</div>
+    ${badge}</div>`;
+}
+
+function libraryCard(item, rank) {
+  const note = getNote(item.id);
+  const link = note.url || item.url;
+  const highlight = state.libraryList === 'candidates' ? '消耗候选 · ' + rank : '第 ' + rank + ' 名';
+  return `<article class="panel creative-card">${creativePreview(item,highlight)}
+    <div class="creative-body"><div class="creative-meta"><span class="direction-chip">${escape(item.direction)}</span>${channels(item)}
+      <span class="code">${escape(item.id)}</span></div>
+      <h2>${escape(item.name)}</h2>
+      <dl class="creative-stats"><div><dt>消耗</dt><dd title="${money(item.spend)}">${shortMoney(item.spend)}</dd></div>
+        <div><dt>首日付费 ROI</dt><dd>${pct(item.dayOneRoi)}</dd></div><div><dt>付费成本</dt><dd>${money(item.paidCost,2)}</dd></div></dl>
+      <div class="creative-foot">${assessment(item.dayOneRoi)}
+      ${link && !item.url ? external('素材链接',link,'text small') : ''}
+      ${button('指标与拆解','creative',{style:'soft small',value:item.id})}</div>
+    </div></article>`;
+}
+
+function renderLibrary() {
+  const scope = selection('library');
+  const { mode,rows } = scope;
+  const creatives = data.groupCreatives(rows);
+  const applied = ruleMode(scope);
+  const rule = current().rules[applied];
+  const extraDirections = [...new Set(creatives.map(item => item.direction))].sort((a,b) => a.localeCompare(b, 'zh-CN'));
+  const directions = state.direction === 'all' || extraDirections.includes(state.direction) ?
+    extraDirections : [...extraDirections,state.direction];
+  const filtered = creatives.filter(item => includesTerm(item,state.librarySearch) && (state.direction === 'all' || state.direction === item.direction));
+  const candidates = state.libraryList === 'candidates';
+  const shortlist = candidates ? data.sorted(filtered.filter(item => item.spend > 0),'spend').slice(0,10) : filtered.filter(item => data.hit(item,rule));
+  const hits = data.sorted(shortlist,state.librarySort);
+  const listSwitch = `<div class="segmented" role="group" aria-label="素材收录类型">
+    ${[['candidates','高消耗候选'],['qualified','首日达标']].map(([value,label]) =>
+    `<button type="button" id="library-${value}" data-action="library-list" data-value="${value}" aria-pressed="${state.libraryList === value}">${label}</button>`).join('')}</div>`;
+  const qualifiedRule = ['首日付费 ROI ≥ ' + floorLabel];
+  if (rule?.spend != null) qualifiedRule.push('消耗 ≥ ' + money(rule.spend));
+  if (rule?.paidCost != null) qualifiedRule.push('付费成本 ≤ ' + money(rule.paidCost,2));
+  return `${pageTitle('爆款素材库','点击素材画面播放原视频。','flame')}
+    <div class="panel page-bar library-bar ${latestReports().length ? 'has-reports' : ''}">
+      <div class="controls">${modeSelector('library',['week','month','quarter'])}${periodSelector(mode)}${scope.exact ? '' : platformSelector('libraryPlatform',state.libraryPlatform)}
+      ${select('素材方向','direction',[['all','全部方向'],...directions.map(name => [name,name])],state.direction)}</div>
+      ${button('达标筛选','rules',{symbol:'filter'})}</div>
+    ${scope.excluded.length ? reportPanel({...scope,reports:[],rows:[]},'以下区间需要单独查看') : ''}
+    ${scope.native ? `<p class="native-caption">${scope.exact ? reporting.reportLabel(scope.exact) :
+      scope.reports.map(report => reporting.reportLabel(report)).join(' · ') || '所选周期内暂无完整报表'}</p>` : ''}
+    <div class="section-toolbar sort-bar"><div class="controls">${listSwitch}<p class="library-summary"><strong>${num(hits.length)}</strong> 条${candidates ? '候选素材' : '达标素材'}
+      <span class="period-rule">${candidates ? '按消耗取前 10 条' : qualifiedRule.join(' · ')}</span></p></div>
+      <div class="controls">${search('librarySearch',state.librarySearch)}${sortSelector('librarySort',state.librarySort)}</div></div>
+    ${hits.length ? `<div class="library-grid">${hits.slice(0,state.libraryLimit).map((item,index) => libraryCard(item,index + 1)).join('')}</div>
+      ${hits.length > state.libraryLimit ? `<div class="section-toolbar">${button('显示更多','more-library',{style:'soft'})}</div>` : ''}` :
+      `<section class="panel">${empty({ heading:candidates ? '当前范围暂无消耗候选' : '当前范围暂无首日达标素材',
+        note:candidates ? '切换周期或查看原报表区间。' : '切换至包含首日付费 ROI 的报表。',
+        symbol:'flame',cta:candidates ? '' : button('调整筛选','rules',{style:'soft',symbol:'filter'}) })}</section>`}`;
+}
+
+const productionTones = { '待测试':'yellow', '测试中':'purple', '可放量':'mint', '已归档':'' };
+function pill(label, tone = '') {
+  return `<span class="status-pill ${tone}">${escape(label)}</span>`;
+}
+function meter(progress, label) {
+  const displayed = Math.min(100, Math.round(progress * 100));
+  return `<div class="meter ${displayed === 100 ? 'done' : ''}" role="progressbar" aria-label="${escape(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${displayed}" style="--progress:${displayed}%"><span></span></div>`;
+}
+function summaryStrip(items) {
+  return `<div class="panel summary-strip">${items.map(([label,value]) => `<div><span>${label}</span><strong>${value}</strong></div>`).join('')}</div>`;
+}
+function directionCard(item) {
+  const completion = item.plan ? item.done / item.plan : 0;
+  return `<article class="panel direction-card"><div class="direction-top"><div><h2>${escape(item.name)}</h2>
+    <p>${item.owner ? escape(item.owner) : '未填写负责人'}</p></div>${pill(item.status,productionTones[item.status])}</div>
+    <div class="progress-meta"><span>产出进度</span><strong>${num(item.done)} / ${num(item.plan)} 条</strong></div>
+    ${meter(completion,item.name + '产出进度')}
+    <p class="direction-brief">${escape(item.brief) || '暂无创意计划。'}</p>
+    <div class="direction-actions">${external('方向资料',item.url,'text small')}${button('编辑','edit-direction',{style:'text small',symbol:'pencil',value:item.id})}</div></article>`;
+}
+const productionScope = () => reporting.select(current(),data.period('month',state.keys.month),state.productionPlatform);
+const directionGroups = node => state.directionDimension === 'front' ? node.fronts : node.topics;
+const groupTitle = group => group.subtype ? group.subtype + ' · ' + group.name : group.name;
+const directionHeaders = ['素材数','有消耗素材','消耗','消耗占比','展示量','首日付费 ROI','付费次数','付费成本','7 日付费 ROI'];
+function directionCells(group,total) {
+  const s = group.stats;
+  return [num(group.count),num(group.active),money(s.count ? s.spend : null,2),
+    pct(s.count && total > 0 ? s.spend / total : null,1),num(s.count ? s.impressions : null),
+    pct(s.dayOneRoi),num(s.paidCount),money(s.paidCost,2),pct(roiValue(s))]
+    .map((value,index) => `<td class="align-end${index === 2 ? ' spend-cell' : ''}">${value}</td>`).join('');
+}
+
+function directionBreakdown(node) {
+  const column = state.directionDimension === 'front' ? '前帧跑量方向' : '二级方向';
+  const groups = directionGroups(node);
+  const tabs = [['topic','二级方向'],['front','前帧跑量']].map(([value,name]) =>
+    `<button type="button" id="direction-${value}" data-action="direction-dimension" data-value="${value}" aria-pressed="${state.directionDimension === value}">${name}</button>`).join('');
+  return `<div class="direction-breakdown" id="production-breakdown"><div class="panel-head">
+      <div><h3>${escape(node.name)}</h3><p>${num(groups.length)} 个${column}</p></div>
+      <div class="segmented" aria-label="查看方向维度" role="group">${tabs}</div></div>
+      ${groups.length ? `<div class="table-scroll" role="region" tabindex="0" aria-label="${column}数据"><table class="report-table direction-detail-table">
+        <thead><tr><th scope="col">${column}</th>${directionHeaders.map(label => `<th scope="col" class="align-end">${label === '消耗占比' ? '占大方向' : label}</th>`).join('')}</tr></thead>
+        <tbody>${groups.map(group => `<tr><th scope="row">${button(groupTitle(group),'direction-items',{style:'text small',value:group.key})}</th>
+        ${directionCells(group,node.stats.spend)}</tr>`).join('')}</tbody></table></div>` :
+        empty({heading:'该方向暂无报表数据',note:'可切换月份或查看其他投放来源。',symbol:'layers',level:4})}
+    </div>`;
+}
+
+function directionTable(scope, expand = false) {
+  const tree = reporting.directionTree(scope.rows);
+  const total = reporting.totals(scope).spend;
+  const chosen = expand ? tree.groups.find(item => item.name === state.primaryDirection) : null;
+  const unclassified = tree.unclassified;
+  const remainder = unclassified.stats.count ? `<div class="table-footer"><span>原表中 ${num(unclassified.count)} 项未标一级方向，消耗 ${money(unclassified.stats.spend,2)}。</span></div>` : '';
+  return `<section class="panel table-panel direction-table"><div class="panel-head"><div><h2>已投素材方向</h2>
+    <p>${expand ? '展开一级方向，查看二级方向和前帧跑量。' : '按素材命名中的一级方向汇总。'}</p></div>
+    ${expand ? platformSelector('productionPlatform',state.productionPlatform) : ''}</div>
+    <div class="table-scroll" role="region" tabindex="0" aria-label="一级方向汇总"><table class="report-table direction-summary-table">
+    <thead><tr><th scope="col">一级方向</th>${directionHeaders.map(label => `<th scope="col" class="align-end">${label}</th>`).join('')}</tr></thead>
+    <tbody>${tree.groups.map((group,index) => `<tr class="${chosen?.name === group.name ? 'direction-selected' : ''}"><th scope="row">
+      ${expand ? `<button type="button" class="direction-toggle" id="direction-main-${index}" data-action="direction-primary"
+        data-value="${escape(group.name)}" aria-expanded="${chosen?.name === group.name}" aria-controls="production-breakdown">
+        ${icon('chevron')}${escape(group.name)}</button>` : escape(group.name)}</th>${directionCells(group,total)}</tr>`).join('')}</tbody>
+    </table></div>${remainder}
+    ${expand ? (chosen ? directionBreakdown(chosen) : '<div id="production-breakdown" hidden></div>') : ''}</section>`;
+}
+
+function renderProduction() {
+  const month = state.keys.month;
+  const records = current().directions.filter(item => item.month === month);
+  const scope = productionScope();
+  const plan = records.reduce((sum,item) => sum + item.plan,0);
+  const done = records.reduce((sum,item) => sum + item.done,0);
+  const chosen = records.filter(item => state.productionStatus === 'all' || item.status === state.productionStatus);
+  const add = button('新增方向','add-direction',{style:'primary',symbol:'plus'});
+  return `${pageTitle('素材产出方向','记录每月的创意方向、产出进度和验证计划。','layers')}
+    <div class="panel page-bar"><div class="controls">${periodSelector('month')}
+      ${select('制作状态','productionStatus',[['all','全部状态'],...data.allowedStatuses.map(status => [status,status])],state.productionStatus)}</div>${add}</div>
+    ${records.length ? summaryStrip([['产出方向',num(records.length)],['计划产出',num(plan) + ' 条'],['已完成',num(done) + ' 条']]) : ''}
+    ${scope.rows.length || latestReports().length ? directionTable(scope,true) : ''}
+    ${chosen.length ? `<div class="direction-grid">${chosen.map(directionCard).join('')}</div>` :
+      `<section class="panel">${empty({ heading:records.length ? '没有此状态的方向' : '本月还没有产出方向',
+        note:records.length ? '切换制作状态查看其他方向。' : readOnly ? '已投方向详见上方汇总。' : '添加方向，记录制作计划和实际产出。',
+        symbol:'layers',cta:records.length ? '' : add })}</section>`}`;
+}
+
+function krProgress(kr) {
+  if (kr.current === null) return { done:false, ratio:0 };
+  const done = kr.op === 'lte' ? kr.current <= kr.target : kr.current >= kr.target;
+  if (done) return { done:true, ratio:1 };
+  return { done:false, ratio:kr.op === 'lte' ? kr.target / kr.current : kr.current / kr.target };
+}
+function objectiveCard(item) {
+  const progress = item.krs.map(krProgress);
+  const complete = progress.every(result => result.done);
+  const started = item.krs.some(kr => kr.current !== null);
+  const status = complete ? pill('已达成','mint') : started ? pill('进行中','purple') : pill('未开始');
+  return `<article class="panel okr-card"><div class="okr-top"><div><h2>${escape(item.title)}</h2><p>${item.owner ? escape(item.owner) : '未填写负责人'}</p></div>
+      <div>${status}${button('编辑','edit-okr',{style:'text small',symbol:'pencil',value:item.id})}</div></div>
+    <ul class="kr-list">${item.krs.map((kr,index) => `<li class="kr-item">
+      <span class="kr-title">${escape(kr.title)}</span>
+      <span class="kr-number">${kr.current === null ? '—' : notable(kr.current) + escape(kr.unit)} / ${kr.op === 'lte' ? '≤' : '≥'} ${notable(kr.target)}${escape(kr.unit)}</span>
+      ${meter(progress[index].ratio,kr.title)}<span class="kr-progress">${kr.current === null ? '—' : (progress[index].done ? '达成' : pct(progress[index].ratio,0))}</span>
+      </li>`).join('')}</ul></article>`;
+}
+function renderOkr() {
+  const items = current().okrs.filter(item => item.month === state.keys.month);
+  const krs = items.flatMap(item => item.krs);
+  const achieved = krs.filter(kr => krProgress(kr).done).length;
+  const add = button('新增目标','add-okr',{style:'primary',symbol:'plus'});
+  const scope = reporting.select(current(),data.period('month',state.keys.month));
+  const reference = scope.reports.length ? `<section class="panel okr-reference"><div class="panel-head"><div><h2>本月投放参考</h2>
+    <p>已导入区间消耗 ${money(reporting.totals(scope).spend,2)}。目标值由项目负责人填写。</p></div></div></section>` : '';
+  return `${pageTitle('月度 OKR','按月记录目标与关键结果，手动更新实际完成值。','target')}
+    <div class="panel page-bar">${periodSelector('month')}${add}</div>
+    ${items.length ? summaryStrip([['月度目标',num(items.length)],['关键结果',num(krs.length)],['已达成',num(achieved) + ' / ' + num(krs.length)]]) : ''}
+    ${items.length ? `<div class="okr-list">${items.map(objectiveCard).join('')}</div>` :
+      `<section class="panel">${empty({heading:'本月还没有 OKR',note:readOnly ? '' : '添加月度目标，并填写可衡量的关键结果。',symbol:'target',cta:add})}</section>`}
+    ${reference}`;
+}
+
+const reviewKey = item => item.mode + '|' + item.key;
+const getReview = (mode,key) => current().reviews.find(item => item.mode === mode && item.key === key);
+const getNote = id => has(current().notes,id) ? current().notes[id] : { hook:'', insight:'', url:'' };
+function renderReview() {
+  const scope = selection('review');
+  const {mode,key,range,rows} = scope;
+  const doc = getReview(mode,key);
+  const oldRange = data.previous(mode,key);
+  const prior = reporting.select(current(),oldRange,state.reviewPlatform);
+  const oldRows = prior.rows;
+  const active = data.stats(rows), old = data.stats(oldRows);
+  const edit = button(doc ? '编辑复盘' : '填写复盘','edit-review',{style:'primary',symbol:doc ? 'pencil' : 'plus'});
+  const dateHeading = period => rangeText(period);
+  const sourceObservations = scope.reports.map(report => {
+    const best = data.sorted(data.groupCreatives(report.rows),'spend')[0];
+    if (!best || best.spend <= 0) return '';
+    const s = reporting.totals({rows:report.rows,reports:[report]});
+    const costLabel = report.kind === 'tencent' ? '平均每次付费成本' : '报表付费成本';
+    const lead = s.dayOneRoi == null ? '' : '首日付费 ROI ' + pct(s.dayOneRoi) + '。';
+    const cost = s.paidCost == null ? '' : costLabel + ' ' + money(s.paidCost,2) + '。';
+    return `<li><strong>${reporting.reportLabel(report)}</strong><span>${lead}${cost}消耗最高的是 ${escape(best.code || best.name)}（${money(best.spend,2)}）。</span></li>`;
+  }).join('');
+  const summary = metricDefinitions.map(metric => {
+    const v = metric.get(active), p = metric.get(old);
+    return `<tr><th scope="row">${metric.name}</th><td class="align-end">${metric.fmt(p)}</td><td class="align-end spend-cell">${metric.fmt(v)}</td>
+      <td class="align-end">${changeBadge(metric,v,p)}</td></tr>`;
+  }).join('');
+  return `${pageTitle('周月复盘','记录本期结论，回看素材表现和下一步行动。','report')}
+    <div class="panel page-bar"><div class="controls">${modeSelector('review')}${periodSelector(mode)}${platformSelector('reviewPlatform',state.reviewPlatform)}</div>${edit}</div>
+    ${sourceObservations ? `<section class="panel review-observations"><div class="panel-head"><h2>报表摘要</h2></div>
+      <ul class="observation-list">${sourceObservations}</ul></section>` : ''}
+    <div class="review-grid"><section class="panel"><div class="panel-head"><h2>本期结论</h2></div>
+      <p class="review-text">${escape(doc?.conclusion) || '还没有填写本期结论。'}</p></section>
+    <section class="panel"><div class="panel-head"><h2>下一步行动</h2></div>
+      <div class="review-text"><p>${escape(doc?.actions) || '还没有填写后续行动。'}</p>
+      ${doc?.url ? `<div class="review-link">${external('复盘资料',doc.url,'text small')}</div>` : ''}</div></section></div>
+    ${scope.native ? `<div class="table-panel">${reportPanel(scope,'按原始报表区间展示')}${directionTable(scope)}</div>` : prior.native ?
+      `<div class="table-panel">${reportPanel(prior,'上期有区间报表，可单独查看来源与口径')}</div>` : oldRange.end < data.launch ? '' :
+    `<section class="panel table-panel"><div class="panel-head"><div><h2>核心指标环比</h2>
+      <p>${escape(state.reviewPlatform === 'all' ? '全部平台' : state.reviewPlatform)}</p></div></div>
+      <div class="table-scroll" role="region" tabindex="0" aria-label="核心指标环比"><table class="report-table compare-table">
+      <thead><tr><th scope="col">指标</th><th scope="col" class="align-end">上期 · ${dateHeading(oldRange)}</th>
+      <th scope="col" class="align-end">本期 · ${dateHeading(range)}</th><th scope="col" class="align-end">变化</th></tr></thead>
+      <tbody>${summary}</tbody></table></div>
+      <div class="table-footer"><span>7 日 ROI 仅统计已回传 7 日回收的记录。</span></div></section>`}`;
+}
+
+function renderData() {
+  const actual = current();
+  const originals = latestReports();
+  const records = actual.records.filter(row => row.date >= data.launch);
+  const lines = records.length + originals.reduce((sum,report) => sum + report.rows.length,0);
+  const updated = actual.updated ? new Intl.DateTimeFormat('zh-CN',{
+    dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Shanghai'
+  }).format(new Date(actual.updated)) : '';
+  const sourceList = originals.length ? `<section class="panel data-panel"><div class="panel-head"><h2>原始报表</h2></div>
+    <ul class="data-source-list">${originals.map(report => `<li><div><strong>${reporting.reportLabel(report,true)}</strong>
+      <p>${escape(report.fileName)} · ${num(report.rows.length)} 条素材记录</p></div>${button('查看报表','focus-report',{style:'text small',value:report.id})}</li>`).join('')}</ul></section>` : '';
+  if (readOnly) return `${pageTitle('报表来源',launchLabel + '开投，共 ' + num(originals.length) + ' 份报表。','database')}${sourceList}`;
+  return `${pageTitle('数据管理','导入投放明细，管理此浏览器中的项目数据与备份。','database')}
+    <div class="data-grid">
+      <section class="panel storage-card"><h2>项目开投日期</h2><p>${launchLabel}</p></section>
+      <section class="panel storage-card"><h2>正式项目</h2><p>${num(originals.length)} 份原始报表 · ${num(lines)} 条素材记录 · ${num(actual.okrs.length)} 个目标</p>
+        ${unsavedWorkspace ? '<p class="bad-text">本次修改暂存在页面中，请在关闭前导出项目备份。</p>' :
+          updated ? `<p>最近保存于 ${escape(updated)}</p>` : ''}</section>
+    </div>
+    <section class="panel data-panel"><div class="panel-head"><h2>导入投放数据</h2></div>
+      <div class="data-panel-body"><p>可直接选择腾讯广告 3.0、含注册数的不限素材报表，或看板模板填写的逐日明细。支持一次选择多份 UTF-8 CSV。</p>
+      <dl class="columns-list"><dt>原始报表</dt><dd>按原有日期区间导入。同来源、同区间的报表更新原有数据。</dd>
+        <dt>逐日模板</dt><dd>相同日期、平台和素材 ID 更新原有记录。首日付费回收、付费次数和 7 日回收按实填，未回传时留空。</dd></dl>
+      <div class="actions">${button('下载 CSV 模板','template',{symbol:'download'})}${button('导入 CSV','import',{style:'primary',symbol:'upload'})}</div></div>
+    </section>
+    ${sourceList}
+    <section class="panel data-panel"><div class="panel-head"><h2>项目备份</h2></div>
+      <div class="data-panel-body"><p>数据保存在当前浏览器。备份文件包含正式项目的投放明细、产出方向、复盘、OKR 和爆款拆解，可在另一个浏览器中导入。</p>
+      <div class="actions">${button('导出项目备份','export-backup',{symbol:'download'})}${button('导入项目备份','restore',{symbol:'upload'})}
+        ${records.length ? button('导出全部明细','export-all',{symbol:'download'}) : ''}</div></div></section>`;
+}
+
+const renderers = {
+  overview: renderOverview, library:renderLibrary, production:renderProduction,
+  review:renderReview, okr:renderOkr, data:renderData
+};
+function render(focusId = '', caret = null) {
+  document.querySelector('#breadcrumb').textContent = pages[state.page];
+  for (const link of document.querySelectorAll('.navigation [data-view], .side-settings')) {
+    if (link.dataset.view === state.page) link.setAttribute('aria-current','page');
+    else link.removeAttribute('aria-current');
+  }
+  view.innerHTML = renderers[state.page]();
+  const focus = focusId && document.getElementById(focusId);
+  if (focus) {
+    focus.focus({ preventScroll:true });
+    if (caret !== null && focus.type === 'search') focus.setSelectionRange(caret,caret);
+  }
+}
+function navigate(page) {
+  if (!has(pages,page)) return;
+  if (state.page !== page) {
+    state.page = page;
+    try {
+      history.pushState(null,'','#' + page);
+    } catch {
+      location.hash = page;
+    }
+    window.scrollTo(0,0);
+    render();
+    main.focus({preventScroll:true});
+  }
+}
+
+let toastTimer;
+function notify(message) {
+  toast.textContent = message;
+  announcements.textContent = message;
+  toast.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove('show'), 3500);
+}
+
+function changedMessage(message, saved) {
+  notify(saved ? message : message + ' 浏览器存储空间不足或受限，请导出项目备份。');
+}
+
+function downloadFile(filename, content, mime) {
+  const href = URL.createObjectURL(new Blob([content],{type:mime}));
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(href),2000);
+}
+
+let returnFocus = null;
+let formHandler = null;
+let formPending = false;
+function openModal(title, body, { footer = '', save = '', handler = null, wide = false } = {}) {
+  if (!dialog.open) returnFocus = document.activeElement;
+  dialog.classList.toggle('wide',wide);
+  formHandler = handler;
+  const close = `<button class="button icon-only" type="button" data-action="close-modal" aria-label="关闭">${icon('x')}</button>`;
+  const cancel = button(save ? '取消' : '关闭','close-modal');
+  dialog.innerHTML = `<form id="editor"><header class="modal-head"><h2 id="modal-title" tabindex="-1">${escape(title)}</h2>${close}</header>
+    <div class="modal-body">${body}<div id="form-error" class="form-error" role="alert"></div></div>
+    <footer class="modal-footer">${footer}${cancel}${save ? `<button type="submit" class="button primary">${escape(save)}</button>` : ''}</footer></form>`;
+  if (!dialog.open) dialog.showModal();
+  dialog.querySelector('#modal-title').focus({preventScroll:true});
+}
+function closeModal() {
+  if (!formPending && dialog.open) dialog.close();
+}
+function finishEdit(message, saved) {
+  dialog.close();
+  render();
+  changedMessage(message,saved);
+}
+
+function textField(label, name, value = '', { type = 'text', required = false, extra = '', className = '', max = 140 } = {}) {
+  return `<label class="${className}">${label}<input name="${name}" type="${type}" value="${escape(value)}"${required ? ' required' : ''}
+    ${['text','url'].includes(type) ? ' maxlength="' + max + '"' : ''} ${extra}></label>`;
+}
+function textarea(label, name, value = '', max = 4000) {
+  return `<label class="span-all">${label}<textarea name="${name}" maxlength="${max}" rows="3">${escape(value)}</textarea></label>`;
+}
+function menuField(label, name, values, chosen) {
+  return `<label>${label}<select name="${name}">${values.map(([value,text]) =>
+    `<option value="${escape(value)}"${chosen === value ? ' selected' : ''}>${escape(text)}</option>`).join('')}</select></label>`;
+}
+const str = (form,key) => String(form.get(key) ?? '').trim();
+function requiredText(form,key,label) {
+  const value = str(form,key);
+  if (!value) throw new Error('请填写' + label + '。');
+  return value;
+}
+function formLink(form,key,label) {
+  const value = str(form,key);
+  const valid = data.safeUrl(value);
+  if (value && !valid) throw new Error(label + '需使用 HTTP 或 HTTPS 链接。');
+  return valid;
+}
+const uid = () => globalThis.crypto?.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2);
+const numeric = { type:'number', required:true, extra:'min="0" step="1"' };
+const decimal = { ...numeric, extra:'min="0" step="0.01"' };
+
+function editDirection(id) {
+  const month = state.keys.month;
+  const item = current().directions.find(direction => direction.id === id);
+  openModal(item ? '编辑素材方向' : '新增素材方向',`<p class="modal-help">${data.periodLabel('month',month)}</p><div class="field-grid">
+    ${textField('方向名称','name',item?.name,{required:true,max:80})}${textField('负责人 / 小组','owner',item?.owner,{max:40})}
+    ${textField('计划产出（条）','plan',item?.plan ?? 0,numeric)}${textField('已完成（条）','done',item?.done ?? 0,numeric)}
+    ${menuField('制作状态','status',data.allowedStatuses.map(status => [status,status]),item?.status)}
+    ${textarea('创意计划 / 验证重点','brief',item?.brief)}${textField('方向资料链接','url',item?.url,{type:'url',className:'span-all',max:1000})}</div>`,{
+    save:'保存方向',
+    handler: form => {
+      const update = { id:item?.id ?? uid(), month, name:requiredText(form,'name','方向名称'), owner:str(form,'owner'),
+        plan:Number(str(form,'plan')), done:Number(str(form,'done')), status:str(form,'status'), brief:str(form,'brief'), url:formLink(form,'url','方向资料') };
+      const saved = changeWorkspace(ws => ({...ws,directions:data.mergeBy(ws.directions,[update],entry => entry.id)}));
+      finishEdit('产出方向已保存。',saved);
+    }
+  });
+}
+
+function selectedDirectionGroup(key) {
+  const primary = reporting.directionTree(productionScope().rows).groups.find(node => node.name === state.primaryDirection);
+  return primary && directionGroups(primary).find(group => group.key === key);
+}
+
+function viewDirectionItems(key) {
+  const group = selectedDirectionGroup(key);
+  if (!group) return;
+  const items = data.sorted(data.groupCreatives(group.rows),'spend');
+  const headers = ['消耗','展示量','CTR','首日付费 ROI','注册数','注册成本','付费次数','付费金额','付费成本','7 日付费 ROI'];
+  const reportedCost = group.rows.some(row => row.paidCostReported > 0) ? '不限报表的单条成本取原表值。' : '';
+  const rows = items.map(item => {
+    const values = [money(item.spend,2),num(item.impressions),pct(item.ctr),pct(item.dayOneRoi),num(item.registrations),
+      money(item.registrationCost,2),num(item.paidCount),money(item.paidAmount,2),money(item.paidCost,2),pct(roiValue(item))];
+    return `<tr><th scope="row"><strong>${escape(item.name)}</strong><small>${escape(item.id)}</small></th><td>${channels(item)}</td>
+      ${values.map(value => `<td class="align-end">${value}</td>`).join('')}
+      <td>${external('原视频',getNote(item.id).url || item.url,'text small') || '—'}</td></tr>`;
+  }).join('');
+  openModal(state.primaryDirection + ' / ' + groupTitle(group),`<div class="direction-materials">
+    <p class="modal-help">${data.periodLabel('month',state.keys.month)} · ${num(items.length)} 条素材 · ${num(group.active)} 条有消耗 · ${money(group.stats.spend,2)}</p>
+    <div class="table-scroll" role="region" tabindex="0" aria-label="方向素材明细"><table class="report-table direction-material-table">
+      <thead><tr><th scope="col">素材</th><th scope="col">来源</th>${headers.map(label => `<th scope="col" class="align-end">${label}</th>`).join('')}
+      <th scope="col">预览</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <p class="native-caption">有付费次数时，付费成本按消耗 ÷ 付费次数计算。${reportedCost}</p></div>`,{
+      wide:true,footer:button('导出本组明细','export-direction',{style:'left-action',symbol:'download',value:key})
+    });
+}
+
+function exportDirectionItems(key) {
+  const group = selectedDirectionGroup(key);
+  if (!group) return;
+  const title = state.primaryDirection + ' · ' + groupTitle(group);
+  const caption = data.periodLabel('month',state.keys.month) + ' · ' + title;
+  const name = ('萌宠素材明细-' + title).replace(/[\\/:*?"<>|]/g,'-') + '.csv';
+  downloadFile(name,reporting.snapshot(data.sorted(data.groupCreatives(group.rows),'spend'),caption),'text/csv;charset=utf-8');
+}
+
+function krEditorRow(kr = {}) {
+  return `<fieldset data-kr><legend>关键结果</legend>
+    ${textField('关键结果名称','krTitle',kr.title,{required:true})}
+    <div class="kr-fields">
+      ${menuField('目标口径','krOp',[['gte','至少'],['lte','至多']],kr.op)}
+      ${textField('目标值','krTarget',kr.target,decimal)}
+      ${textField('实际值','krCurrent',kr.current ?? '',{...decimal,required:false})}
+      ${textField('单位','krUnit',kr.unit,{max:12})}
+    </div><div class="kr-remove">${button('移除此项','remove-kr',{style:'text small danger'})}</div></fieldset>`;
+}
+function editOkr(id) {
+  const month = state.keys.month;
+  const item = current().okrs.find(objective => objective.id === id);
+  openModal(item ? '编辑月度 OKR' : '新增月度 OKR',`<p class="modal-help">${data.periodLabel('month',month)} · 实际值留空时记录为未录入。</p>
+    <div class="field-grid">${textField('目标名称','title',item?.title,{required:true,max:100})}${textField('负责人 / 小组','owner',item?.owner,{max:40})}</div>
+    <div class="kr-editor" id="kr-editor">${(item?.krs ?? [{}]).map(krEditorRow).join('')}</div>
+    ${button('添加关键结果','add-kr',{style:'soft',symbol:'plus'})}`,{
+    save:'保存目标',wide:true,
+    handler: form => {
+      const titles = form.getAll('krTitle').map(item => item.trim());
+      const operations = form.getAll('krOp');
+      const targets = form.getAll('krTarget');
+      const actuals = form.getAll('krCurrent');
+      const units = form.getAll('krUnit');
+      if (!titles.length || titles.some(title => !title)) throw new Error('请填写至少一项关键结果的名称。');
+      const krs = titles.map((title,index) => ({ title, op:operations[index], target:Number(targets[index]),
+        current:actuals[index] === '' ? null : Number(actuals[index]), unit:units[index].trim() }));
+      const update = { id:item?.id ?? uid(), month, title:requiredText(form,'title','目标名称'), owner:str(form,'owner'), krs };
+      const saved = changeWorkspace(ws => ({...ws,okrs:data.mergeBy(ws.okrs,[update],entry => entry.id)}));
+      finishEdit('月度 OKR 已保存。',saved);
+    }
+  });
+}
+function editReview() {
+  const mode = state.modes.review;
+  const key = state.keys[mode];
+  const item = getReview(mode,key);
+  openModal('填写复盘',`<p class="modal-help">${data.periodLabel(mode,key)}</p><div class="field-grid">
+    ${textarea('本期结论','conclusion',item?.conclusion)}${textarea('下一步行动','actions',item?.actions)}
+    ${textField('复盘资料链接','url',item?.url,{type:'url',className:'span-all',max:1000})}</div>`,{
+    save:'保存复盘',
+    handler: form => {
+      const update = { mode,key,conclusion:str(form,'conclusion'), actions:str(form,'actions'), url:formLink(form,'url','复盘资料') };
+      const saved = changeWorkspace(ws => ({...ws,reviews:data.mergeBy(ws.reviews,[update],reviewKey)}));
+      finishEdit('复盘已保存。',saved);
+    }
+  });
+}
+
+function activeCreative(id) {
+  const page = state.page === 'library' ? 'library' : 'overview';
+  return data.groupCreatives(selection(page).rows).find(item => item.id === id);
+}
+function viewCreative(id) {
+  const item = activeCreative(id);
+  if (!item) return;
+  const note = getNote(id);
+  const url = note.url || item.url;
+  const scope = selection(state.page === 'library' ? 'library' : 'overview');
+  const costName = item.paidCount > 0 ? '平均每次付费成本' : '付费成本';
+  const payDetail = item.paidCount != null ? '付费 ' + num(item.paidCount) + ' 次。' : '';
+  openModal(item.name,`${scope.native && !coverName(item) ? '' : materialImage(item,'cover-image detail-cover','',true)}
+    <div class="creative-meta"><span class="direction-chip">${escape(item.direction)}</span>${channels(item)}<span class="code">${escape(item.id)}</span></div>
+    <dl class="creative-stats detail-stats"><div><dt>素材消耗</dt><dd>${money(item.spend,scope.native ? 2 : 0)}</dd></div>
+      <div><dt>首日付费 ROI</dt><dd>${pct(item.dayOneRoi)}</dd></div>
+      <div><dt>${costName}</dt><dd>${money(item.paidCost,2)}</dd></div><div><dt>7 日付费 ROI</dt><dd>${pct(roiValue(item))}</dd></div></dl>
+    <p class="modal-help">${assessment(item.dayOneRoi)} 底线 ≥ ${floorLabel}。${payDetail}${item.paidAmount !== null ? '报表付费金额 ' + money(item.paidAmount,2) + '。' : ''}</p>
+    <div class="detail-note"><h3>前三秒钩子</h3><p>${escape(note.hook) || '还没有记录。'}</p></div>
+    <div class="detail-note"><h3>创意拆解与复用建议</h3><p>${escape(note.insight) || '还没有记录。'}</p></div>`, {
+    footer:`<div class="controls left-action">${url ? external('打开原素材',url,'soft') : ''}${button('编辑拆解','edit-note',{style:'text',symbol:'pencil',value:id})}</div>`
+  });
+}
+function editNote(id) {
+  const item = activeCreative(id);
+  if (!item) return;
+  const note = getNote(id);
+  openModal('编辑素材拆解',`<p class="modal-help">${escape(item.name)} · ${escape(id)}</p><div class="field-grid">
+    ${textarea('前三秒钩子','hook',note.hook,300)}${textarea('创意拆解与复用建议','insight',note.insight)}
+    ${textField('原素材链接','url',note.url || item.url,{type:'url',className:'span-all',max:1000})}</div>`,{
+    save:'保存拆解',
+    handler: form => {
+      const change = { hook:str(form,'hook'), insight:str(form,'insight'), url:formLink(form,'url','原素材') };
+      const saved = changeWorkspace(ws => ({...ws,notes:{...ws.notes,[id]:change}}));
+      finishEdit('素材拆解已保存。',saved);
+    }
+  });
+}
+function editRules() {
+  const labels = {week:'每周',month:'每月',quarter:'每季度'};
+  const optional = {...decimal,required:false};
+  openModal('首日达标筛选',`<p class="modal-help">项目首日付费 ROI 底线为 ${floorLabel}。各周期可另填消耗下限和付费成本上限。</p>
+    <div class="field-grid">${Object.entries(labels).map(([mode,label]) =>
+      textField(label + '消耗下限（元）',mode + '-spend',current().rules[mode]?.spend,optional) +
+      textField(label + '付费成本上限（元）',mode + '-paidCost',current().rules[mode]?.paidCost,optional)).join('')}</div>`,{
+    save:'应用标准',
+    handler: form => {
+      const rules = Object.fromEntries(Object.entries(labels).map(([mode,label]) => {
+        const spend = str(form,mode + '-spend'), paidCost = str(form,mode + '-paidCost');
+        return [mode,spend || paidCost ? {spend:spend ? Number(spend) : null,paidCost:paidCost ? Number(paidCost) : null} : null];
+      }));
+      const saved = changeWorkspace(ws => ({...ws,rules,customRules:true}));
+      state.libraryList = 'qualified';
+      finishEdit('达标筛选已应用。',saved);
+    }
+  });
+}
+
+function importDialog(kind) {
+  const backup = kind === 'backup';
+  const paragraph = backup ? '请选择该看板导出的 JSON 备份。同标识的明细、方向、OKR 和复盘会更新，其他记录会保留。爆款门槛会使用备份里的设置。' :
+    '可一次选择多份 UTF-8 CSV。腾讯广告 3.0 和不限素材报表可直接导入。文件由当前浏览器读取并保存在正式项目中。';
+  openModal(backup ? '导入项目备份' : '导入投放数据',`<p class="modal-help" id="import-hint">${paragraph}</p>
+    <label class="file-field">${backup ? '选择 JSON 备份' : '选择 CSV 文件'}<input type="file" name="file" accept="${backup ? '.json,application/json' : '.csv,text/csv'}" ${backup ? '' : 'multiple'} required aria-describedby="import-hint form-error"></label>`,{
+    save:backup ? '导入备份' : '导入并查看',
+    footer:backup ? '' : button('下载 CSV 模板','template',{style:'left-action',symbol:'download'}),
+    handler: async form => {
+      const files = form.getAll('file');
+      if (!files.length || files.some(file => !file?.size)) throw new Error('请先选择有效的导入文件。');
+      if (files.some(file => file.size > 12 * 1024 * 1024)) throw new Error('单份文件超过 12 MB，请拆成较小的文件后导入。');
+      const merge = (ws,incoming) => data.mergeBy(ws.records,incoming,data.recordKey);
+      if (backup) {
+        const input = await files[0].text();
+        const imported = data.readBackup(input);
+        const backupSource = JSON.parse(input).workspace;
+        const restored = reporting.restore(backupSource.reports).filter(report => !isWithdrawn(report.fileName));
+        const rules = hydrate({...imported,customRules:backupSource.customRules === true}).rules;
+        const saved = changeWorkspace(ws => ({...ws,records:merge(ws,imported.records),
+          reports:data.mergeBy(reporting.reports(ws),restored,report => report.id),
+          directions:data.mergeBy(ws.directions,imported.directions,item => item.id),
+          okrs:data.mergeBy(ws.okrs,imported.okrs,item => item.id), reviews:data.mergeBy(ws.reviews,imported.reviews,reviewKey),
+          notes:{...ws.notes,...imported.notes},rules,customRules:true}));
+        resetFilters();
+        finishEdit('项目备份已导入。',saved);
+      } else {
+        const records = [], sources = [];
+        for (const file of files) {
+          try {
+            if (isWithdrawn(file.name)) throw new Error('该批报表已从项目撤下。');
+            const fileText = await file.text();
+            const imported = reporting.parse(fileText,file.name);
+            records.push(...imported.records);
+            sources.push(...imported.reports);
+          } catch (error) {
+            throw new Error(file.name + ' · ' + error.message);
+          }
+        }
+        const unique = data.mergeBy([],records,data.recordKey);
+        const uniqueReports = data.mergeBy([],sources,report => report.id);
+        const newest = reporting.newestDate({records:unique,reports:uniqueReports});
+        const saved = changeWorkspace(ws => {
+          const existingReports = reporting.reports(ws);
+          const updates = uniqueReports.filter(newReport => !newReport.partial ||
+            !existingReports.some(existingReport => existingReport.id === newReport.id && !existingReport.partial));
+          return {...ws,records:merge(ws,unique),reports:data.mergeBy(existingReports,updates,report => report.id)};
+        });
+        resetFilters(newest);
+        state.modes.overview = 'month';
+        dialog.close();
+        navigate('overview');
+        render();
+        changedMessage(uniqueReports.length ? '已读取 ' + num(uniqueReports.length) + ' 份报表，共 ' +
+          num(uniqueReports.reduce((sum,report) => sum + report.rows.length,unique.length)) + ' 条素材记录。' :
+          '已导入 ' + num(unique.length) + ' 条投放明细。',saved);
+      }
+    }
+  });
+}
+
+function exportPeriod() {
+  const scope = selection('overview');
+  const items = data.sorted(data.groupCreatives(scope.rows).filter(item => includesTerm(item,state.overviewSearch)),state.overviewSort);
+  if (scope.native) {
+    downloadFile('萌宠素材汇总-' + scope.range.start + '.csv',reporting.snapshot(items,scopeTitle(scope)),'text/csv;charset=utf-8');
+    notify('已导出 ' + num(items.length) + ' 条素材。');
+    return;
+  }
+  const ids = new Set(items.map(item => item.id));
+  const filtered = scope.rows.filter(row => ids.has(row.id));
+  downloadFile('萌宠投放明细-' + scope.key + '.csv',data.writeCsv(filtered),'text/csv;charset=utf-8');
+  notify('已导出 ' + num(filtered.length) + ' 条明细。');
+}
+
+function previewError(video) {
+  const stage = video.closest('.creative-preview');
+  if (!stage) return;
+  stage.querySelector('[data-preview-error]').hidden = false;
+  stage.querySelector('.preview-trigger').hidden = true;
+  video.controls = false;
+}
+
+async function playPreview(_value,trigger) {
+  const video = trigger.closest('.creative-preview').querySelector('video');
+  if (video.error) {
+    previewError(video);
+    return;
+  }
+  video.controls = true;
+  try {
+    await video.play();
+    trigger.hidden = true;
+    video.focus({preventScroll:true});
+  } catch {
+    if (video.error) previewError(video);
+    else video.controls = false;
+  }
+}
+
+const actions = {
+  grain(value, element) {
+    const modes = state.page === 'library' ? ['week','month','quarter'] : ['week','month'];
+    if (has(state.modes,state.page) && modeOptions(state.page,modes).includes(value)) {
+      state.modes[state.page] = value;
+      state.overviewLimit = 8;
+      state.libraryLimit = 12;
+      render(element.id);
+    }
+  },
+  'focus-report'(value) {
+    if (!latestReports().some(report => report.id === value)) return;
+    const page = state.page === 'library' ? 'library' : 'overview';
+    state.keys.report = value;
+    state.modes[page] = 'report';
+    state.overviewLimit = 8;
+    state.libraryLimit = 12;
+    if (state.page === page) render('period-report');
+    else navigate(page);
+    window.scrollTo(0,0);
+  },
+  'library-list'(value,element) {
+    if (!['candidates','qualified'].includes(value)) return;
+    state.libraryList = value;
+    render(element.id);
+  },
+  'to-library'() {
+    state.modes.library = state.modes.overview;
+    state.libraryPlatform = state.platform;
+    state.direction = 'all';
+    state.librarySearch = '';
+    state.libraryLimit = 12;
+    navigate('library');
+  },
+  'more-overview'() { state.overviewLimit += 8; render(); },
+  'more-library'() { state.libraryLimit += 12; render(); },
+  'direction-primary'(value,element) {
+    state.primaryDirection = state.primaryDirection === value ? '' : value;
+    state.directionDimension = 'topic';
+    render(element.id);
+  },
+  'direction-dimension'(value,element) {
+    state.directionDimension = value;
+    render(element.id);
+  },
+  'direction-items':viewDirectionItems,
+  'export-direction':exportDirectionItems,
+  'add-direction'() { editDirection(); },
+  'edit-direction':editDirection,
+  'add-okr'() { editOkr(); },
+  'edit-okr':editOkr,
+  'edit-review':editReview,
+  'add-kr'() {
+    const editor = dialog.querySelector('#kr-editor');
+    editor.insertAdjacentHTML('beforeend',krEditorRow());
+    editor.lastElementChild.querySelector('input').focus();
+  },
+  'remove-kr'(_value,element) {
+    const row = element.closest('fieldset');
+    const rows = dialog.querySelectorAll('[data-kr]');
+    if (rows.length === 1) {
+      dialog.querySelector('#form-error').textContent = '一个目标至少保留一项关键结果。';
+      row.querySelector('input').focus();
+      return;
+    }
+    (row.nextElementSibling || row.previousElementSibling).querySelector('input').focus();
+    row.remove();
+    dialog.querySelector('#form-error').textContent = '';
+  },
+  'edit-note':editNote,
+  creative:viewCreative,
+  'play-preview':playPreview,
+  rules:editRules,
+  import() { importDialog('csv'); },
+  restore() { importDialog('backup'); },
+  template() {
+    downloadFile('萌宠投放明细模板.csv',data.writeCsv([]),'text/csv;charset=utf-8');
+    if (!dialog.open) notify('CSV 模板已下载。');
+  },
+  'export-period':exportPeriod,
+  'export-all'() {
+    downloadFile('萌宠投放全部明细.csv',data.writeCsv(current().records.filter(row => row.date >= data.launch)),'text/csv;charset=utf-8');
+    notify('正式项目的投放明细已导出。');
+  },
+  'export-backup'() {
+    const actual = current();
+    const snapshot = {...actual,records:actual.records.filter(row => row.date >= data.launch),reports:reporting.activeReports(actual)};
+    downloadFile('萌宠项目备份-' + data.today() + '.json',JSON.stringify({version:1,workspace:snapshot},null,2),'application/json;charset=utf-8');
+    notify('正式项目备份已导出。');
+  },
+  'close-modal':closeModal
+};
+
+document.addEventListener('click',event => {
+  const trigger = event.target.closest('[data-action]');
+  if (trigger) {
+    const action = trigger.dataset.action;
+    if (has(actions,action) && !formPending && !(readOnly && editActions.has(action))) actions[action](trigger.dataset.value,trigger);
+    return;
+  }
+  const nav = event.target.closest('[data-view], .skip-link');
+  if (!nav || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  if (nav.matches('.skip-link')) main.focus();
+  else navigate(nav.dataset.view);
+});
+
+view.addEventListener('error',event => {
+  if (event.target instanceof HTMLImageElement) event.target.hidden = true;
+  if (event.target instanceof HTMLVideoElement) previewError(event.target);
+},true);
+view.addEventListener('play',event => {
+  if (!(event.target instanceof HTMLVideoElement)) return;
+  for (const other of view.querySelectorAll('.creative-preview video')) {
+    if (other !== event.target && !other.paused) other.pause();
+  }
+},true);
+
+view.addEventListener('change',event => {
+  const field = event.target.dataset.field;
+  if (!field) return;
+  if (field.startsWith('period-')) state.keys[field.slice(7)] = event.target.value;
+  else if (field === 'compare') state.compare = event.target.checked;
+  else state[field] = event.target.value;
+  state.overviewLimit = 8;
+  state.libraryLimit = 12;
+  render(event.target.id);
+});
+view.addEventListener('input',event => {
+  const field = event.target.dataset.search;
+  if (!field) return;
+  state[field] = event.target.value;
+  if (event.isComposing) return;
+  state.overviewLimit = 8;
+  state.libraryLimit = 12;
+  render(event.target.id,event.target.selectionStart);
+});
+view.addEventListener('compositionend',event => {
+  const field = event.target.dataset.search;
+  if (field) {
+    state[field] = event.target.value;
+    state.overviewLimit = 8;
+    state.libraryLimit = 12;
+    render(event.target.id,event.target.selectionStart);
+  }
+});
+
+dialog.addEventListener('submit',async event => {
+  event.preventDefault();
+  if (formPending || !formHandler) return;
+  const input = new FormData(event.target);
+  const submit = event.submitter;
+  const error = dialog.querySelector('#form-error');
+  const file = dialog.querySelector('input[type=file]');
+  error.textContent = '';
+  file?.removeAttribute('aria-invalid');
+  if (submit) submit.disabled = true;
+  formPending = true;
+  event.target.setAttribute('aria-busy','true');
+  try {
+    await formHandler(input);
+  } catch (failure) {
+    error.textContent = failure.message || '保存失败，请检查填写内容。';
+    if (file) {
+      file.setAttribute('aria-invalid','true');
+      file.focus();
+    }
+  } finally {
+    if (submit) submit.disabled = false;
+    formPending = false;
+    event.target.removeAttribute('aria-busy');
+  }
+});
+dialog.addEventListener('cancel',event => {
+  if (formPending) event.preventDefault();
+});
+dialog.addEventListener('close',() => {
+  if (dialog.open) return;
+  if (returnFocus?.isConnected) returnFocus.focus({preventScroll:true});
+  else if (!document.activeElement?.closest('main')) main.focus({preventScroll:true});
+  returnFocus = null;
+});
+window.addEventListener('hashchange',() => {
+  const page = hashPage();
+  if (page === state.page || location.hash === '#main') return;
+  state.page = page;
+  window.scrollTo(0,0);
+  render();
+});
+window.addEventListener('storage',event => {
+  if (readOnly || event.key !== storageKey || unsavedWorkspace) return;
+  workspace = hydrate(load(data.empty()));
+  render();
+});
+
+render();
