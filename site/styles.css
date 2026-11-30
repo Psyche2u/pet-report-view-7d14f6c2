@@ -196,10 +196,18 @@ ul { padding: 0; margin: 0; list-style: none; }
 .report-table tbody tr:hover { background: #fcfaff; }
 .report-table .align-end { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .table-assessment { display: inline-flex; align-items: center; justify-content: end; gap: .4rem; }
-.material-cell { display: flex; align-items: center; gap: .62rem; padding: 0; background: none; border: 0; text-align: left; max-width: 100%; }
-.material-cell strong { color: var(--ink); font-size: .851rem; display: block; white-space: normal; line-height: 1.33; overflow-wrap: anywhere; }
-.material-cell small { color: var(--subtle); display: block; font-size: .71rem; margin-top: .13rem; }
-.material-cell:hover strong { color: var(--accent-dark); }
+.material-cell { display: flex; align-items: center; gap: .62rem; }
+.material-play, .material-details { padding: 0; background: none; border: 0; }
+.material-play { flex: none; border-radius: .54rem; }
+.material-play .thumb { color: var(--accent-dark); }
+.material-play:hover .thumb { background: #e9dfff; }
+.material-play .thumb > * { grid-area: 1 / 1; }
+.material-play .thumb img { order: -1; }
+.material-play .thumb:has(img:not([hidden])) .icon { color: #fff; background: #292239; border-radius: .25rem; box-shadow: 0 0 0 .13rem #292239; }
+.material-details { min-width: 0; text-align: left; }
+.material-details strong { color: var(--ink); font-size: .851rem; display: block; white-space: normal; line-height: 1.33; overflow-wrap: anywhere; }
+.material-details small { color: var(--subtle); display: block; font-size: .71rem; margin-top: .13rem; }
+.material-details:hover strong { color: var(--accent-dark); }
 .thumb { width: 2.7rem; height: 2.32rem; flex: none; border-radius: .54rem; background: #f2ebff; color: #8a68d7; overflow: hidden; display: grid; place-items: center; }
 .thumb img, .cover-image img { width: 100%; height: 100%; object-fit: cover; }
 .channel-pills { display: flex; align-items: center; gap: .25rem; flex-wrap: wrap; }
@@ -346,6 +354,9 @@ ul { padding: 0; margin: 0; list-style: none; }
 
 .modal { border: 1px solid var(--line); border-radius: 1.02rem; padding: 0; background: white; color: var(--ink); width: min(37.5rem,calc(100% - 1.55rem)); max-height: min(90vh,52rem); box-shadow: 0 19px 75px #221a443f; }
 .modal.wide { width: min(45rem,calc(100% - 1.55rem)); }
+.modal .creative-preview { max-height: 57vh; border-radius: .65rem; }
+.modal .creative-preview video:focus-visible { outline: 2px solid #d4c0ff; outline-offset: -3px; }
+.modal:has(.creative-preview) .modal-head h2 { overflow-wrap: anywhere; }
 .modal::backdrop { background: #211a39a3; }
 .modal-head { display: flex; justify-content: space-between; align-items: center; gap: .8rem; padding: 1rem 1.17rem; border-bottom: 1px solid var(--line); }
 .modal-head h2 { font-size: 1.25rem; letter-spacing: -.03em; }

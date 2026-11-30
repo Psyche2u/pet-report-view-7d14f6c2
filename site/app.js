@@ -393,9 +393,14 @@ function overviewMaterials(scope) {
 }
 function rowMarkup(item, scope) {
   const halfDay = scope.reports.length === 1 && scope.reports[0].kind === 'unrestricted' && scope.rows.length === scope.reports[0].rows.length;
+  const source = creativeVideoSource(item);
+  const thumbnail = materialImage({cover:item.cover,url:source});
+  const preview = source ? `<button class="material-play" type="button" data-action="creative-video" data-value="${escape(item.id)}"
+    aria-label="播放 ${escape(item.name)}" aria-haspopup="dialog" title="播放素材">${thumbnail}</button>` : thumbnail;
   return `<tr>
-    <td><button class="material-cell" type="button" data-action="creative" data-value="${escape(item.id)}">
-      ${materialImage(item)}<span><strong>${escape(item.name)}</strong><small>${escape(item.id)}</small></span></button></td>
+    <td><div class="material-cell">${preview}
+      <button class="material-details" type="button" data-action="creative" data-value="${escape(item.id)}">
+        <strong>${escape(item.name)}</strong><small>${escape(item.id)}</small></button></div></td>
     <td>${channels(item)}</td><td><span class="direction-chip">${escape(item.direction)}</span></td>
     <td class="align-end spend-cell">${money(item.spend,2)}</td>
     <td class="align-end">${num(item.paidCount)}</td><td>${effectiveMaterialBadge(item)}</td>
@@ -442,21 +447,24 @@ function renderOverview() {
     ${overviewTable(scope)}`;
 }
 
-function creativePreview(item, highlight) {
+function creativeVideoSource(item) {
   const note = getNote(item.id);
   const override = data.safeUrl(note.url);
-  const source = /\.(?:mp4|mov|webm|m4v)(?:$|[?#])/i.test(override) ? override : data.safeUrl(item.url);
-  const badge = `<span class="hit-label">${icon('flame')}${highlight}</span>`;
+  return /\.(?:mp4|mov|webm|m4v)(?:$|[?#])/i.test(override) ? override : data.safeUrl(item.url);
+}
+function creativePreview(item, highlight = '') {
+  const source = creativeVideoSource(item);
+  const badge = highlight ? `<span class="hit-label">${icon('flame')}${highlight}</span>` : '';
   if (!source) return materialImage(item,'cover-image',badge + '<span class="missing-preview">暂无视频链接</span>');
   const preview = new URL(source);
-  if (!preview.hash) preview.hash = 't=0.1';
+  if (highlight && !preview.hash) preview.hash = 't=0.1';
   const cover = coverName(item);
   return `<div class="creative-preview">
     <video src="${escape(preview.href)}" playsinline preload="metadata"${cover ? ` poster="${escape(cover)}"` : ''}
       aria-label="${escape(item.name)}" tabindex="-1"></video>
     <button class="preview-trigger" type="button" data-action="play-preview" aria-label="播放 ${escape(item.name)}">
       <span class="preview-play">${icon('play')}</span></button>
-    <div class="preview-error" data-preview-error hidden><span>视频预览暂不可用</span>${external('打开原视频',source,'small')}</div>
+    <div class="preview-error" data-preview-error hidden><span role="status">视频预览暂不可用</span>${external('打开原视频',source,'small')}</div>
     ${badge}</div>`;
 }
 
@@ -930,6 +938,14 @@ function activeCreative(id) {
   const page = state.page === 'library' ? 'library' : 'overview';
   return data.groupCreatives(selection(page).rows).find(item => item.id === id);
 }
+function viewCreativeVideo(id, trigger) {
+  const item = activeCreative(id);
+  if (!item) return;
+  trigger.focus({preventScroll:true});
+  openModal(item.name,creativePreview(item),{wide:true});
+  const play = dialog.querySelector('.preview-trigger');
+  if (play) playPreview(play);
+}
 function viewCreative(id) {
   const item = activeCreative(id);
   if (!item) return;
@@ -1062,12 +1078,17 @@ function exportPeriod() {
 function previewError(video) {
   const stage = video.closest('.creative-preview');
   if (!stage) return;
-  stage.querySelector('[data-preview-error]').hidden = false;
-  stage.querySelector('.preview-trigger').hidden = true;
+  const message = stage.querySelector('[data-preview-error]');
+  const play = stage.querySelector('.preview-trigger');
+  const restore = document.activeElement === play || document.activeElement === video;
+  message.hidden = false;
+  play.hidden = true;
   video.controls = false;
+  video.tabIndex = -1;
+  if (restore) message.querySelector('a')?.focus({preventScroll:true});
 }
 
-async function playPreview(_value,trigger) {
+async function playPreview(trigger) {
   const video = trigger.closest('.creative-preview').querySelector('video');
   if (video.error) {
     previewError(video);
@@ -1076,7 +1097,9 @@ async function playPreview(_value,trigger) {
   video.controls = true;
   try {
     await video.play();
+    if (!trigger.isConnected || (dialog.contains(video) && !dialog.open)) return;
     trigger.hidden = true;
+    video.tabIndex = 0;
     video.focus({preventScroll:true});
   } catch {
     if (video.error) previewError(video);
@@ -1155,7 +1178,8 @@ const actions = {
   },
   'edit-note':editNote,
   creative:viewCreative,
-  'play-preview':playPreview,
+  'creative-video':viewCreativeVideo,
+  'play-preview'(_value,trigger) { playPreview(trigger); },
   rules:editRules,
   import() { importDialog('csv'); },
   restore() { importDialog('backup'); },
@@ -1191,10 +1215,12 @@ document.addEventListener('click',event => {
   else navigate(nav.dataset.view);
 });
 
-view.addEventListener('error',event => {
+function handleMediaError(event) {
   if (event.target instanceof HTMLImageElement) event.target.hidden = true;
   if (event.target instanceof HTMLVideoElement) previewError(event.target);
-},true);
+}
+view.addEventListener('error',handleMediaError,true);
+dialog.addEventListener('error',handleMediaError,true);
 view.addEventListener('play',event => {
   if (!(event.target instanceof HTMLVideoElement)) return;
   for (const other of view.querySelectorAll('.creative-preview video')) {
@@ -1262,6 +1288,12 @@ dialog.addEventListener('cancel',event => {
 });
 dialog.addEventListener('close',() => {
   if (dialog.open) return;
+  const video = dialog.querySelector('.creative-preview video');
+  if (video) {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+  }
   if (returnFocus?.isConnected) returnFocus.focus({preventScroll:true});
   else if (!document.activeElement?.closest('main')) main.focus({preventScroll:true});
   returnFocus = null;
