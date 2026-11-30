@@ -73,10 +73,12 @@ const PetReports = (() => {
     const subtype = matched === '半屏订单' || matched === '全屏订单' ? matched : '';
     return { primary,topic,front,subtype };
   }
+  const classifyCreative = item => classifyDirection(item.name) ?? classifyDirection(item.direction);
 
   function directionTree(rows) {
-    const byMaterial = new Map(data.groupCreatives(rows).map(item =>
-      [item.id,classifyDirection(item.name) ?? classifyDirection(item.direction)]));
+    const materials = data.groupCreatives(rows);
+    const leaders = new Set(data.spendTop15(materials).map(item => item.id));
+    const byMaterial = new Map(materials.map(item => [item.id,classifyCreative(item)]));
     const nodes = primaryDirections.map(name => ({name,rows:[],topics:new Map(),fronts:new Map()}));
     const byName = new Map(nodes.map(node => [node.name,node]));
     const unclassified = [];
@@ -99,7 +101,7 @@ const PetReports = (() => {
     const summarize = group => {
       const items = data.groupCreatives(group.rows);
       return { ...group,stats:data.stats(group.rows),count:items.length,active:items.filter(item => item.spend > 0).length,
-        effective:items.filter(data.isEffectiveMaterial).length };
+        effective:items.filter(data.isEffectiveMaterial).length,topCount:items.filter(item => leaders.has(item.id)).length };
     };
     const bySpend = buckets => [...buckets.values()].map(summarize).sort((a,b) =>
       b.stats.spend - a.stats.spend || a.name.localeCompare(b.name,'zh-CN'));
@@ -113,6 +115,7 @@ const PetReports = (() => {
         ctrReported: num(row['点击率'],true),
         regCostReported: num(row['注册人数成本（平台上报）']),
         dayOneRoiReported: num(row['综合归因首日付费ROI'],true),
+        dayThreeRoiReported: num(row['综合归因3日付费ROI'],true),
         roiReported: num(row['综合归因7日付费ROI'],true),
         paidAmount: num(row['付费金额']),
         paidCount: num(row['付费次数']),
@@ -168,7 +171,7 @@ const PetReports = (() => {
       data.stats(detail).impressions === num(total[format.impressions]) ? rawMetrics(total,kind) : null;
     const cutoff = fileCutoff(fileName);
     const report = {
-      ...window, kind, platform:format.platform, metricVersion:2, cutoff, partial:Boolean(cutoff) || /上半天|半天|上午|午间/.test(fileName),
+      ...window, kind, platform:format.platform, metricVersion:3, cutoff, partial:Boolean(cutoff) || /上半天|半天|上午|午间/.test(fileName),
       fileName:strip(fileName).slice(0,200), rows:detail, sourceTotal
     };
     return { ...report, id:reportIds(report) };
@@ -244,6 +247,7 @@ const PetReports = (() => {
       ...aggregate,
       ctr:sourceTotal.ctrReported ?? aggregate.ctr,
       dayOneRoi:sourceTotal.dayOneRoiReported ?? aggregate.dayOneRoi,
+      dayThreeRoi:sourceTotal.dayThreeRoiReported ?? aggregate.dayThreeRoi,
       reportRoi:sourceTotal.roiReported ?? aggregate.reportRoi,
       paidCost:sourceTotal.paidCostReported > 0 ? sourceTotal.paidCostReported : aggregate.paidCost,
       registrationCost:sourceTotal.regCostReported > 0 ? sourceTotal.regCostReported : aggregate.registrationCost
@@ -253,7 +257,7 @@ const PetReports = (() => {
   function restore(list) {
     if (list == null) return [];
     if (!Array.isArray(list)) throw new Error('备份中的原始报表无效。');
-    const numericFields = ['ctrReported','regCostReported','dayOneRoiReported','roiReported','paidAmount','paidCount','registrations','paidCostReported'];
+    const numericFields = ['ctrReported','regCostReported','dayOneRoiReported','dayThreeRoiReported','roiReported','paidAmount','paidCount','registrations','paidCostReported'];
     const validMetric = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
     const validateMetrics = row => Object.fromEntries(numericFields.map(key => [key,validMetric(row?.[key]) ? row[key] : null]));
     return list.map(report => {
@@ -273,7 +277,8 @@ const PetReports = (() => {
         };
       });
       const cutoff = validCutoff(report.cutoff) ? report.cutoff : fileCutoff(strip(report.fileName));
-      return { id:reportIds(report), kind:report.kind, start:report.start, end:report.end, platform, metricVersion:report.metricVersion === 2 ? 2 : 1,
+      const metricVersion = [2,3].includes(report.metricVersion) ? report.metricVersion : 1;
+      return { id:reportIds(report), kind:report.kind, start:report.start, end:report.end, platform, metricVersion,
         cutoff, partial:Boolean(cutoff) || report.partial === true, fileName:strip(report.fileName).slice(0,200), rows,
         sourceTotal:report.sourceTotal ? validateMetrics(report.sourceTotal) : null };
     });
@@ -284,12 +289,12 @@ const PetReports = (() => {
     const money = value => value == null ? '' : value.toFixed(2);
     const lines = items.map(item => [caption,item.id,item.name,item.channels.map(platformLabel).join(' / '),item.direction,
       money(item.spend),pct(item.dayOneRoi),money(item.paidCost),item.impressions,pct(item.ctr),item.registrations ?? '',money(item.registrationCost),
-      pct(item.reportRoi ?? item.roi),money(item.paidAmount),item.paidCount ?? '',item.url,data.isEffectiveMaterial(item) ? '是' : '否']);
-    const header = ['统计范围','素材ID','素材名称','来源','方向','消耗','首日付费ROI','付费成本','展示量','点击率','注册数','注册成本','7日付费ROI（有报表值部分）',
+      pct(item.dayThreeRoi),pct(item.reportRoi ?? item.roi),money(item.paidAmount),item.paidCount ?? '',item.url,data.isEffectiveMaterial(item) ? '是' : '否']);
+    const header = ['统计范围','素材ID','素材名称','来源','方向','消耗','首日付费ROI','付费成本','展示量','点击率','注册数','注册成本','3日付费ROI','7日付费ROI（有报表值部分）',
       '付费金额','付费次数','素材预览','有效素材'];
     return '\uFEFF' + [header,...lines].map(line => line.map(value => data.csvCell(value,true)).join(',')).join('\r\n') + '\r\n';
   }
 
   return { parse, reports, activeReports, restore, select, totals, newestDate, platforms, platformLabel, dayLabel, reportLabel, sortReports,
-    classifyDirection, directionTree, snapshot };
+    classifyDirection, classifyCreative, directionTree, snapshot };
 })();

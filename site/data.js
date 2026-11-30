@@ -114,6 +114,7 @@ const PetData = (() => {
     let registrations = 0, registrationSpend = 0, registrationRows = 0;
     let paidAmount = 0, paidAmountRows = 0, paidCount = 0, paidCountRows = 0, paidSpend = 0;
     let reportRoiWeighted = 0, reportRoiSpend = 0, dayOneWeighted = 0, dayOneSpend = 0;
+    let dayThreeWeighted = 0, dayThreeSpend = 0;
     for (const row of rows) {
       spend += row.spend;
       impressions += row.impressions;
@@ -151,6 +152,10 @@ const PetData = (() => {
         dayOneSpend += row.spend;
         dayOneWeighted += row.dayOneRevenue ?? row.spend * row.dayOneRoiReported;
       }
+      if (row.dayThreeRoiReported != null) {
+        dayThreeSpend += row.spend;
+        dayThreeWeighted += row.spend * row.dayThreeRoiReported;
+      }
     }
     return {
       spend, impressions, clicks, conversions, revenue, matureSpend, count: rows.length,
@@ -164,6 +169,7 @@ const PetData = (() => {
       paidCount: paidCountRows ? paidCount : null,
       paidCost: paidCount > 0 ? paidSpend / paidCount : rows.length === 1 && rows[0].paidCostReported > 0 ? rows[0].paidCostReported : null,
       dayOneSpend, dayOneRoi: dayOneSpend > 0 ? dayOneWeighted / dayOneSpend : null,
+      dayThreeRoi: dayThreeSpend > 0 ? dayThreeWeighted / dayThreeSpend : null,
       reportRoiSpend, reportRoi: reportRoiSpend > 0 ? reportRoiWeighted / reportRoiSpend : null
     };
   }
@@ -218,6 +224,8 @@ const PetData = (() => {
     const delta = ['cpa','paidCost'].includes(key) ? av - bv : bv - av;
     return delta || a.name.localeCompare(b.name, 'zh-CN');
   });
+  const isCreative = item => item.id !== '0' || item.name !== '媒体获取';
+  const spendTop15 = items => sorted(items.filter(item => isCreative(item) && item.spend > 0),'spend').slice(0,15);
 
   function safeUrl(value) {
     try {
@@ -361,7 +369,8 @@ const PetData = (() => {
         if (!str(kr?.title) || !nonnegative(kr.target) || (kr.current !== null && !nonnegative(kr.current))) {
           throw new Error('备份中的关键结果字段有误。');
         }
-        return { title: str(kr.title, 140), unit: str(kr.unit, 12), target: kr.target, current: kr.current,
+        const id = str(kr.id, 80);
+        return { ...(id ? {id} : {}), title: str(kr.title, 140), unit: str(kr.unit, 12), target: kr.target, current: kr.current,
           op: kr.op === 'lte' ? 'lte' : 'gte' };
       });
       return { id: str(item.id), month: item.month, title: str(item.title, 100), owner: str(item.owner, 40), krs };
@@ -385,6 +394,7 @@ const PetData = (() => {
   }
 
   return { launch, dayOneFloor, effectiveMaterialRule, modes, platforms, emptyRules, dayKey, shift, days, today, keyFor, period, previous, projectRange, periodLabel, shortDay,
-    periodChoices, buckets, filter, stats, groupCreatives, platformMix, hit, meetsDayOne, isEffectiveMaterial, sorted, safeUrl, csvRows, readCsv, writeCsv, csvCell,
+    periodChoices, buckets, filter, stats, groupCreatives, platformMix, hit, meetsDayOne, isEffectiveMaterial, sorted, isCreative, spendTop15,
+    safeUrl, csvRows, readCsv, writeCsv, csvCell,
     recordKey, mergeBy, empty, readBackup, allowedStatuses };
 })();

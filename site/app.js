@@ -19,6 +19,7 @@ const pages = {
 };
 const rangeModes = { week: '按周', month: '按月', quarter: '按季度', report: '按报表' };
 const defaultModes = { overview: 'month', library: 'month', review: 'month' };
+const libraryPageSize = 15;
 const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 const hashPage = () => has(pages, location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
 function load(fallback) {
@@ -33,8 +34,17 @@ function load(fallback) {
 
 const embedded = document.querySelector('#embedded-workspace');
 const supplied = embedded ? JSON.parse(embedded.textContent) : null;
-const withdrawn = JSON.parse(document.querySelector('#withdrawn-sources')?.textContent ?? '[]');
-const isWithdrawn = name => withdrawn.some(suffix => String(name ?? '').endsWith(suffix));
+const packagedReports = supplied?.reports ?? (typeof PetInitialReports === 'undefined' ? [] : PetInitialReports);
+const privateOkrPlans = readOnly ? [] : JSON.parse(document.querySelector('#private-okr-plans')?.textContent ?? '[]');
+const privateReview = readOnly ? null : JSON.parse(document.querySelector('#private-workbook-review')?.textContent ?? 'null');
+const withdrawn = JSON.parse(document.querySelector('#withdrawn-sources')?.textContent ?? '{}');
+const withdrawnFiles = Array.isArray(withdrawn) ? withdrawn : withdrawn.files ?? [];
+const withdrawnDates = new Set(withdrawn.dates ?? []);
+const isWithdrawnFile = name => withdrawnFiles.some(suffix => String(name ?? '').endsWith(suffix));
+const isWithdrawnRecord = row => withdrawnDates.has(row.date);
+const isWithdrawnReport = report => isWithdrawnFile(report.fileName) ||
+  [...withdrawnDates].some(day => report.start <= day && report.end >= day);
+const hasWithdrawnData = ws => ws.records.some(isWithdrawnRecord) || reporting.reports(ws).some(isWithdrawnReport);
 
 function hydrate(saved) {
   const rules = Object.fromEntries(Object.keys(data.emptyRules).map(mode => {
@@ -43,23 +53,30 @@ function hydrate(saved) {
     const paidCost = saved.customRules ? rule?.paidCost ?? null : null;
     return [mode,spend == null && paidCost == null ? null : {spend,paidCost}];
   }));
-  const packaged = (supplied?.reports ?? []).filter(report => !isWithdrawn(report.fileName));
-  const retained = reporting.reports(saved).filter(report => !isWithdrawn(report.fileName) && !packaged.some(item =>
+  const packaged = packagedReports.filter(report => !isWithdrawnReport(report));
+  const retained = reporting.reports(saved).filter(report => !isWithdrawnReport(report) && !packaged.some(item =>
     item.id === report.id && item.fileName === report.fileName && item.metricVersion > (report.metricVersion ?? 1)));
-  return { ...saved, rules, reports:data.mergeBy(packaged,retained,report => report.id).map(report =>
+  const localOkrs = saved.okrs ?? [];
+  const plans = privateOkrPlans.map(item => {
+    const previous = localOkrs.find(objective => objective.id === item.id);
+    const actuals = new Map(previous?.krs.map(kr => [kr.id,kr.current]));
+    return { ...item, krs:item.krs.map(kr => ({...kr,current:actuals.get(kr.id) ?? null})) };
+  });
+  return { ...saved, rules, records:saved.records.filter(row => !isWithdrawnRecord(row)),
+    okrs:data.mergeBy(localOkrs,plans,item => item.id), reports:data.mergeBy(packaged,retained,report => report.id).map(report =>
     report.cutoff === undefined && /\d点\d/.test(report.fileName) ? reporting.restore([report])[0] : report) };
 }
 
 const savedWorkspace = load(data.empty());
 let workspace = hydrate(savedWorkspace);
 let unsavedWorkspace = false;
-if (reporting.reports(savedWorkspace).some(report => isWithdrawn(report.fileName))) unsavedWorkspace = !persist(workspace);
+if (hasWithdrawnData(savedWorkspace)) unsavedWorkspace = !persist(workspace);
 const state = {
   page: hashPage(), modes: { ...defaultModes },
   keys: {},
   platform: 'all', reviewPlatform: 'all', libraryPlatform: 'all', direction: 'all',
   compare: true, overviewSearch: '', overviewSort: 'spend', overviewLimit: 8, overviewEffectiveOnly: false,
-  librarySearch: '', librarySort: 'spend', libraryLimit: 12, libraryList:'candidates', productionStatus:'all',
+  librarySearch: '', librarySort: 'spend', libraryLimit: libraryPageSize, libraryList:'candidates', productionStatus:'all',
   productionPlatform:'all', primaryDirection:'', directionDimension:'topic'
 };
 const current = () => workspace;
@@ -79,6 +96,7 @@ function setDates(primaryDate) {
   const first = latest >= data.launch ? latest : data.launch;
   for (const mode of Object.keys(data.modes)) state.keys[mode] = data.keyFor(mode, first);
   state.keys.report = latestReports()[0]?.id ?? '';
+  state.keys.okr = workspace.okrs.map(item => item.month).sort().at(-1) ?? state.keys.month;
 }
 setDates();
 
@@ -89,7 +107,7 @@ function resetFilters(primaryDate) {
   state.overviewSearch = state.librarySearch = '';
   state.overviewEffectiveOnly = false;
   state.overviewLimit = 8;
-  state.libraryLimit = 12;
+  state.libraryLimit = libraryPageSize;
   state.libraryList = 'candidates';
   for (const page of ['overview','library']) {
     if (state.modes[page] === 'report') state.modes[page] = 'month';
@@ -179,8 +197,8 @@ function modeSelector(page, modes = ['week', 'month']) {
   ).join('')}</div>`;
 }
 
-function periodSelector(mode) {
-  const selected = state.keys[mode];
+function periodSelector(mode, key = mode) {
+  const selected = state.keys[key];
   if (mode === 'report') {
     const items = latestReports();
     return select('选择报表','period-report',items.map(item => [item.id,reporting.reportLabel(item,true)]),
@@ -188,7 +206,7 @@ function periodSelector(mode) {
   }
   const editable = ['production','okr','review'].includes(state.page);
   const items = data.periodChoices(mode, current(), selected, editable);
-  return select('选择周期', 'period-' + mode, items.map(key => [key, data.periodLabel(mode, key)]), selected,
+  return select('选择周期', 'period-' + key, items.map(period => [period, data.periodLabel(mode, period)]), selected,
     { symbol: 'calendar', className: 'period-select' });
 }
 
@@ -251,7 +269,7 @@ function reportKpis(scope) {
   const tencentOnly = tencent.length === 1 && scope.rows.filter(row => row.dayOneRevenue != null).length === 0;
   const dayOneRoi = tencentOnly ? reporting.totals({rows:tencent[0].rows,reports:tencent}).dayOneRoi : summary.dayOneRoi;
   const assessedSource = tencentOnly ? (exact ? '综合归因' : reporting.dayLabel(tencent[0]) + ' 腾讯') : '';
-  const fourth = exact?.kind === 'tencent' ? ['付费次数',num(summary.paidCount),'pointer','rose','报表统计'] :
+  const fourth = scope.exact?.kind === 'tencent' ? ['付费次数',num(summary.paidCount),'pointer','rose','报表统计'] :
     halfDay ? ['注册数',num(summary.registrations),'pointer','rose','原报表注册数'] :
       ['首日达标素材',dayOneRoi !== null ? num(items.filter(item => data.meetsDayOne(item.dayOneRoi)).length) : '—','flame','rose','按素材 ID 去重'];
   const cards = [
@@ -271,7 +289,9 @@ function reportPanel(scope, lead = '') {
   const dailyCount = scope.rows.length - scope.reports.reduce((sum,report) => sum + report.rows.length,0);
   const coverage = scope.reports.map(report => {
     const s = reporting.totals({rows:report.rows,reports:[report]});
-    const detail = report.kind === 'tencent' ? '首日付费 ROI ' + pct(s.dayOneRoi) + ' · 平均每次付费成本 ' + money(s.paidCost,2) :
+    const roi = [['首日',s.dayOneRoi],['3 日',s.dayThreeRoi],['7 日',s.reportRoi]]
+      .filter(([,value]) => value != null).map(([label,value]) => label + ' ' + pct(value)).join(' / ');
+    const detail = report.kind === 'tencent' ? '付费 ROI ' + (roi || '—') + ' · 平均每次付费成本 ' + money(s.paidCost,2) :
       '付费成本 ' + money(s.paidCost,2) + ' · 注册 ' + num(s.registrations) + ' · 注册成本 ' + money(s.registrationCost,2);
     return `<li class="report-source"><div class="source-row"><div><strong>${reporting.reportLabel(report)}</strong><p>${detail}</p></div>
       <div class="source-values"><strong>${money(s.spend,2)}</strong>${scope.exact ? '' :
@@ -386,13 +406,14 @@ function effectiveMaterialBadge(item) {
   return data.isEffectiveMaterial(item) ? pill('有效','mint') : pill('未达条件');
 }
 function overviewMaterials(scope) {
-  const matching = data.groupCreatives(scope.rows).filter(item => includesTerm(item,state.overviewSearch));
+  const matching = data.groupCreatives(scope.rows).filter(item => data.isCreative(item) && includesTerm(item,state.overviewSearch));
   const effective = matching.filter(data.isEffectiveMaterial);
   return { items:data.sorted(state.overviewEffectiveOnly ? effective : matching,state.overviewSort),
     total:matching.length,effective:effective.length };
 }
-function rowMarkup(item, scope) {
-  const halfDay = scope.reports.length === 1 && scope.reports[0].kind === 'unrestricted' && scope.rows.length === scope.reports[0].rows.length;
+function rowMarkup(item, halfDay, showDayThree) {
+  const primary = reporting.classifyCreative(item)?.primary;
+  const direction = primary === 'fake副玩法' ? 'fake' : primary;
   const source = creativeVideoSource(item);
   const thumbnail = materialImage({cover:item.cover,url:source});
   const preview = source ? `<button class="material-play" type="button" data-action="creative-video" data-value="${escape(item.id)}"
@@ -401,27 +422,30 @@ function rowMarkup(item, scope) {
     <td><div class="material-cell">${preview}
       <button class="material-details" type="button" data-action="creative" data-value="${escape(item.id)}">
         <strong>${escape(item.name)}</strong><small>${escape(item.id)}</small></button></div></td>
-    <td>${channels(item)}</td><td><span class="direction-chip">${escape(item.direction)}</span></td>
+    <td>${channels(item)}</td><td>${direction ? `<span class="direction-chip">${escape(direction)}</span>` : '—'}</td>
     <td class="align-end spend-cell">${money(item.spend,2)}</td>
     <td class="align-end">${num(item.paidCount)}</td><td>${effectiveMaterialBadge(item)}</td>
     <td class="align-end"><span class="table-assessment">${pct(item.dayOneRoi)}${assessment(item.dayOneRoi)}</span></td>
     <td class="align-end">${money(item.paidCost,2)}</td>
+    ${showDayThree ? `<td class="align-end">${pct(item.dayThreeRoi)}</td>` : ''}
     <td class="align-end">${halfDay ? num(item.registrations) : pct(roiValue(item))}</td></tr>`;
 }
 function overviewTable(scope) {
   const { items:creatives,total,effective } = overviewMaterials(scope);
   const halfDay = scope.reports.length === 1 && scope.reports[0].kind === 'unrestricted' && scope.rows.length === scope.reports[0].rows.length;
+  const showDayThree = scope.rows.some(row => row.dayThreeRoiReported != null);
   const foot = halfDay ? '付费成本采用不限报表原值。' :
     '首日底线 ≥ ' + floorLabel + '。按付费次数计算的平均成本为消耗 ÷ 付费次数。';
   return `<section class="panel table-panel"><div class="panel-head"><div><h2>素材表现榜</h2><p>共 ${num(total)} 条素材 · ${num(effective)} 条有效</p>
     <p>${effectiveMaterialLabel}</p></div><div class="controls">${search('overviewSearch', state.overviewSearch)}${sortSelector('overviewSort', state.overviewSort)}
     <label class="check-chip"><input type="checkbox" id="overviewEffectiveOnly" data-field="overviewEffectiveOnly"${state.overviewEffectiveOnly ? ' checked' : ''}>仅看有效素材</label></div></div>
     ${creatives.length ? `<div class="table-scroll" tabindex="0" role="region" aria-label="素材表现榜">
-      <table class="report-table"><thead><tr><th scope="col">素材</th><th scope="col">${scope.native ? '来源' : '平台'}</th><th scope="col">方向</th><th scope="col" class="align-end">消耗</th>
+      <table class="report-table"><thead><tr><th scope="col">素材</th><th scope="col">${scope.native ? '来源' : '平台'}</th><th scope="col">一级方向</th><th scope="col" class="align-end">消耗</th>
       <th scope="col" class="align-end">付费次数</th><th scope="col">有效素材</th>
       <th scope="col" class="align-end">首日付费 ROI</th><th scope="col" class="align-end">付费成本</th>
+      ${showDayThree ? '<th scope="col" class="align-end">3 日付费 ROI</th>' : ''}
       <th scope="col" class="align-end">${halfDay ? '注册数' : scope.native ? '7 日付费 ROI' : '7 日 ROI'}</th></tr></thead>
-      <tbody>${creatives.slice(0,state.overviewLimit).map(item => rowMarkup(item,scope)).join('')}</tbody></table></div>` :
+      <tbody>${creatives.slice(0,state.overviewLimit).map(item => rowMarkup(item,halfDay,showDayThree)).join('')}</tbody></table></div>` :
       empty({ heading: '没有找到素材', note: state.overviewEffectiveOnly ? '当前范围无有效素材，可调整筛选条件。' : '调整周期、平台或搜索条件，或导入投放明细。', level: 3 })}
     <div class="table-footer">
       <span>${foot}</span>
@@ -471,7 +495,7 @@ function creativePreview(item, highlight = '') {
 function libraryCard(item, rank) {
   const note = getNote(item.id);
   const link = note.url || item.url;
-  const highlight = state.libraryList === 'candidates' ? '消耗候选 · ' + rank : '第 ' + rank + ' 名';
+  const highlight = state.libraryList === 'candidates' ? '消耗第 ' + rank + ' 名' : '第 ' + rank + ' 名';
   return `<article class="panel creative-card">${creativePreview(item,highlight)}
     <div class="creative-body"><div class="creative-meta"><span class="direction-chip">${escape(item.direction)}</span>${channels(item)}
       <span class="code">${escape(item.id)}</span></div>
@@ -487,18 +511,25 @@ function libraryCard(item, rank) {
 function renderLibrary() {
   const scope = selection('library');
   const { mode,rows } = scope;
-  const creatives = data.groupCreatives(rows);
+  const creatives = data.groupCreatives(rows).filter(data.isCreative);
   const applied = ruleMode(scope);
   const rule = current().rules[applied];
   const extraDirections = [...new Set(creatives.map(item => item.direction))].sort((a,b) => a.localeCompare(b, 'zh-CN'));
   const directions = state.direction === 'all' || extraDirections.includes(state.direction) ?
     extraDirections : [...extraDirections,state.direction];
-  const filtered = creatives.filter(item => includesTerm(item,state.librarySearch) && (state.direction === 'all' || state.direction === item.direction));
-  const candidates = state.libraryList === 'candidates';
-  const shortlist = candidates ? data.sorted(filtered.filter(item => item.spend > 0),'spend').slice(0,10) : filtered.filter(item => data.hit(item,rule));
-  const hits = data.sorted(shortlist,state.librarySort);
+  const benchmark = reporting.totals(scope).dayOneRoi;
+  const top = data.spendTop15(creatives);
+  const lists = {
+    candidates: {label:'消耗 Top 15',items:top,rule:'按本期消耗排名'},
+    qualified: {label:'首日达标',items:creatives.filter(item => data.hit(item,rule))},
+    above: {label:'高于首日基准',items:benchmark === null ? [] : creatives.filter(item => item.dayOneRoi > benchmark),
+      rule:benchmark === null ? '当前范围无首日 ROI 基准' : '首日付费 ROI > ' + pct(benchmark)}
+  };
+  const list = lists[state.libraryList];
+  const shortlisted = list.items.filter(item => includesTerm(item,state.librarySearch) && (state.direction === 'all' || state.direction === item.direction));
+  const hits = data.sorted(shortlisted,state.librarySort);
   const listSwitch = `<div class="segmented" role="group" aria-label="素材收录类型">
-    ${[['candidates','高消耗候选'],['qualified','首日达标']].map(([value,label]) =>
+    ${Object.entries(lists).map(([value,{label}]) =>
     `<button type="button" id="library-${value}" data-action="library-list" data-value="${value}" aria-pressed="${state.libraryList === value}">${label}</button>`).join('')}</div>`;
   const qualifiedRule = ['首日付费 ROI ≥ ' + floorLabel];
   if (rule?.spend != null) qualifiedRule.push('消耗 ≥ ' + money(rule.spend));
@@ -511,14 +542,14 @@ function renderLibrary() {
     ${scope.excluded.length ? reportPanel({...scope,reports:[],rows:[]},'以下区间需要单独查看') : ''}
     ${scope.native ? `<p class="native-caption">${scope.exact ? reporting.reportLabel(scope.exact) :
       scope.reports.map(report => reporting.reportLabel(report)).join(' · ') || '所选周期内暂无完整报表'}</p>` : ''}
-    <div class="section-toolbar sort-bar"><div class="controls">${listSwitch}<p class="library-summary"><strong>${num(hits.length)}</strong> 条${candidates ? '候选素材' : '达标素材'}
-      <span class="period-rule">${candidates ? '按消耗取前 10 条' : qualifiedRule.join(' · ')}</span></p></div>
+    <div class="section-toolbar sort-bar"><div class="controls">${listSwitch}<p class="library-summary"><strong>${num(hits.length)}</strong> 条素材
+      <span class="period-rule">${list.rule ?? qualifiedRule.join(' · ')}</span></p></div>
       <div class="controls">${search('librarySearch',state.librarySearch)}${sortSelector('librarySort',state.librarySort)}</div></div>
-    ${hits.length ? `<div class="library-grid">${hits.slice(0,state.libraryLimit).map((item,index) => libraryCard(item,index + 1)).join('')}</div>
+    ${hits.length ? `<div class="library-grid">${hits.slice(0,state.libraryLimit).map((item,index) =>
+      libraryCard(item,state.libraryList === 'candidates' ? top.indexOf(item) + 1 : index + 1)).join('')}</div>
       ${hits.length > state.libraryLimit ? `<div class="section-toolbar">${button('显示更多','more-library',{style:'soft'})}</div>` : ''}` :
-      `<section class="panel">${empty({ heading:candidates ? '当前范围暂无消耗候选' : '当前范围暂无首日达标素材',
-        note:candidates ? '切换周期或查看原报表区间。' : '切换至包含首日付费 ROI 的报表。',
-        symbol:'flame',cta:candidates ? '' : button('调整筛选','rules',{style:'soft',symbol:'filter'}) })}</section>`}`;
+      `<section class="panel">${empty({ heading:'当前范围暂无素材',note:'可调整周期或筛选条件。',
+        symbol:'flame',cta:state.libraryList === 'qualified' ? button('调整筛选','rules',{style:'soft',symbol:'filter'}) : '' })}</section>`}`;
 }
 
 const productionTones = { '待测试':'yellow', '测试中':'purple', '可放量':'mint', '已归档':'' };
@@ -544,12 +575,12 @@ function directionCard(item) {
 const productionScope = () => reporting.select(current(),data.period('month',state.keys.month),state.productionPlatform);
 const directionGroups = node => state.directionDimension === 'front' ? node.fronts : node.topics;
 const groupTitle = group => group.subtype ? group.subtype + ' · ' + group.name : group.name;
-const directionHeaders = ['素材数','有消耗素材','有效素材数','消耗','消耗占比','展示量','首日付费 ROI','付费次数','付费成本','7 日付费 ROI'];
+const directionHeaders = ['素材数','有消耗素材','有效素材数','消耗','消耗占比','展示量','首日付费 ROI','3 日付费 ROI','7 日付费 ROI','付费次数','付费成本','Top 15 入榜率'];
 function directionCells(group,total) {
   const s = group.stats;
   return [num(group.count),num(group.active),num(group.effective),money(s.count ? s.spend : null,2),
     pct(s.count && total > 0 ? s.spend / total : null,1),num(s.count ? s.impressions : null),
-    pct(s.dayOneRoi),num(s.paidCount),money(s.paidCost,2),pct(roiValue(s))]
+    pct(s.dayOneRoi),pct(s.dayThreeRoi),pct(roiValue(s)),num(s.paidCount),money(s.paidCost,2),pct(group.count ? group.topCount / group.count : null)]
     .map((value,index) => `<td class="align-end${directionHeaders[index] === '消耗' ? ' spend-cell' : ''}">${value}</td>`).join('');
 }
 
@@ -615,6 +646,7 @@ function krProgress(kr) {
   return { done:false, ratio:kr.op === 'lte' ? kr.target / kr.current : kr.current / kr.target };
 }
 function objectiveCard(item) {
+  if (item.plan) return plannedObjectiveCard(item);
   const progress = item.krs.map(krProgress);
   const complete = progress.every(result => result.done);
   const started = item.krs.some(kr => kr.current !== null);
@@ -627,17 +659,55 @@ function objectiveCard(item) {
       ${meter(progress[index].ratio,kr.title)}<span class="kr-progress">${kr.current === null ? '—' : (progress[index].done ? '达成' : pct(progress[index].ratio,0))}</span>
       </li>`).join('')}</ul></article>`;
 }
+
+const krsInGroup = (item, group) => item.krs.filter(kr => kr.group === group.key);
+const okrTargetSign = kr => kr.op === 'lte' ? '≤' : '≥';
+const okrValue = (value, kr) => notable(value) + (kr.unit === '%' ? '' : ' ') + escape(kr.unit);
+
+function plannedObjectiveCard(item) {
+  const { description,context,groups,execution } = item.plan;
+  const recorded = item.krs.some(kr => kr.current !== null);
+  return `<article class="okr-plan">
+    <section class="panel okr-card">
+      <div class="okr-top"><div><h2>${escape(item.title)}</h2><p class="okr-description">${escape(description)}</p></div>
+        <div>${pill(recorded ? '已录实绩' : '实绩待录',recorded ? 'purple' : '')}
+          ${button('更新实绩','edit-okr',{style:'text small',symbol:'pencil',value:item.id})}</div></div>
+      <dl class="okr-context" aria-label="前置共识">${context.map(info =>
+        `<div><dt>${escape(info.title)}</dt><dd>${escape(info.text)}</dd></div>`).join('')}</dl>
+    </section>
+    ${groups.map((group,index) => `<section class="panel okr-group">
+      <div class="panel-head"><h3><span>KR${index + 1}</span> ${escape(group.title)}</h3></div>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="${escape(group.title)}指标">
+        <table class="report-table okr-metrics"><thead><tr><th scope="col">指标</th><th scope="col" class="align-end">目标</th>
+          <th scope="col">参考基准</th><th scope="col" class="align-end">实绩</th></tr></thead>
+        <tbody>${krsInGroup(item,group).map(kr => `<tr><th scope="row">${escape(kr.title)}</th>
+          <td class="align-end"><strong>${okrTargetSign(kr)} ${okrValue(kr.target,kr)}</strong></td>
+          <td>${escape(kr.baseline || '—')}</td>
+          <td class="align-end">${kr.current === null ? '—' : okrValue(kr.current,kr)}</td></tr>`).join('')}</tbody></table></div>
+      <ul class="okr-group-notes">${group.notes.map(note => `<li>${escape(note)}</li>`).join('')}</ul>
+    </section>`).join('')}
+    <section class="okr-execution"><h3>配套落地执行计划</h3><div class="okr-execution-grid">${execution.map(lane =>
+      `<article class="panel okr-card"><h4>${escape(lane.title)}</h4><p>${escape(lane.focus)}</p>
+        <dl>${lane.steps.map(step => `<div><dt>${escape(step.title)}</dt><dd>${escape(step.text)}</dd></div>`).join('')}</dl>
+      </article>`).join('')}</div></section>
+  </article>`;
+}
+
 function renderOkr() {
-  const items = current().okrs.filter(item => item.month === state.keys.month);
+  const month = state.keys.okr;
+  const items = current().okrs.filter(item => item.month === month);
   const krs = items.flatMap(item => item.krs);
-  const achieved = krs.filter(kr => krProgress(kr).done).length;
+  const count = items.reduce((total,item) => total + (item.plan?.groups.length ?? item.krs.length),0);
+  const progress = items.some(item => item.plan)
+    ? ['已录实绩',num(krs.filter(kr => kr.current !== null).length) + ' / ' + num(krs.length)]
+    : ['已达成',num(krs.filter(kr => krProgress(kr).done).length) + ' / ' + num(krs.length)];
   const add = button('新增目标','add-okr',{style:'primary',symbol:'plus'});
-  const scope = reporting.select(current(),data.period('month',state.keys.month));
+  const scope = reporting.select(current(),data.period('month',month));
   const reference = scope.reports.length ? `<section class="panel okr-reference"><div class="panel-head"><div><h2>本月投放参考</h2>
     <p>已导入区间消耗 ${money(reporting.totals(scope).spend,2)}。目标值由项目负责人填写。</p></div></div></section>` : '';
   return `${pageTitle('月度 OKR','按月记录目标与关键结果，手动更新实际完成值。','target')}
-    <div class="panel page-bar">${periodSelector('month')}${add}</div>
-    ${items.length ? summaryStrip([['月度目标',num(items.length)],['关键结果',num(krs.length)],['已达成',num(achieved) + ' / ' + num(krs.length)]]) : ''}
+    <div class="panel page-bar">${periodSelector('month','okr')}${add}</div>
+    ${items.length ? summaryStrip([['月度目标',num(items.length)],['关键结果',num(count)],progress]) : ''}
     ${items.length ? `<div class="okr-list">${items.map(objectiveCard).join('')}</div>` :
       `<section class="panel">${empty({heading:'本月还没有 OKR',note:readOnly ? '' : '添加月度目标，并填写可衡量的关键结果。',symbol:'target',cta:add})}</section>`}
     ${reference}`;
@@ -646,6 +716,27 @@ function renderOkr() {
 const reviewKey = item => item.mode + '|' + item.key;
 const getReview = (mode,key) => current().reviews.find(item => item.mode === mode && item.key === key);
 const getNote = id => has(current().notes,id) ? current().notes[id] : { hook:'', insight:'', url:'' };
+function workbookReview(scope) {
+  if (!privateReview) return '';
+  const report = scope.reports.find(entry => entry.id === privateReview.reportId);
+  if (!report) return '';
+  const stats = reporting.totals({rows:report.rows,reports:[report]});
+  const items = data.groupCreatives(report.rows).filter(data.isCreative);
+  const top = data.spendTop15(items);
+  const share = stats.spend > 0 ? top.reduce((sum,item) => sum + item.spend,0) / stats.spend : null;
+  const above = stats.dayOneRoi == null ? '—' : num(items.filter(item => item.dayOneRoi > stats.dayOneRoi).length);
+  return `<section class="review-workbook" aria-labelledby="review-workbook-title">
+    <div class="section-title"><h2 id="review-workbook-title">素材数据复盘</h2>
+      <p>${reporting.dayLabel(report,true)} · ${escape(privateReview.source)}</p></div>
+    ${summaryStrip([['素材数',num(items.length)],['Top 15 消耗占比',pct(share)],['高于首日大盘基准',above + ' 条']])}
+    <div class="review-grid">${privateReview.sections.map(section => `<section class="panel">
+      <div class="panel-head"><h3>${escape(section.title)}</h3></div>
+      <ul class="review-workbook-list">${section.items.map(item => `<li>${escape(item)}</li>`).join('')}</ul>
+    </section>`).join('')}</div>
+    <p class="native-caption">腾讯原始报表的综合归因 ROI 为首日 ${pct(stats.dayOneRoi)}、3 日 ${pct(stats.dayThreeRoi)}、7 日 ${pct(stats.reportRoi)}。${escape(privateReview.roiNote)}</p>
+  </section>`;
+}
+
 function renderReview() {
   const scope = selection('review');
   const {mode,key,range,rows} = scope;
@@ -674,6 +765,7 @@ function renderReview() {
     <div class="panel page-bar"><div class="controls">${modeSelector('review')}${periodSelector(mode)}${platformSelector('reviewPlatform',state.reviewPlatform)}</div>${edit}</div>
     ${sourceObservations ? `<section class="panel review-observations"><div class="panel-head"><h2>报表摘要</h2></div>
       <ul class="observation-list">${sourceObservations}</ul></section>` : ''}
+    ${workbookReview(scope)}
     <div class="review-grid"><section class="panel"><div class="panel-head"><h2>本期结论</h2></div>
       <p class="review-text">${escape(doc?.conclusion) || '还没有填写本期结论。'}</p></section>
     <section class="panel"><div class="panel-head"><h2>下一步行动</h2></div>
@@ -856,11 +948,11 @@ function viewDirectionItems(key) {
   const group = selectedDirectionGroup(key);
   if (!group) return;
   const items = data.sorted(data.groupCreatives(group.rows),'spend');
-  const headers = ['消耗','展示量','CTR','首日付费 ROI','注册数','注册成本','付费次数','付费金额','付费成本','7 日付费 ROI'];
+  const headers = ['消耗','展示量','CTR','首日付费 ROI','注册数','注册成本','付费次数','付费金额','付费成本','3 日付费 ROI','7 日付费 ROI'];
   const reportedCost = group.rows.some(row => row.paidCostReported > 0) ? '不限报表的单条成本取原表值。' : '';
   const rows = items.map(item => {
     const values = [money(item.spend,2),num(item.impressions),pct(item.ctr),pct(item.dayOneRoi),num(item.registrations),
-      money(item.registrationCost,2),num(item.paidCount),money(item.paidAmount,2),money(item.paidCost,2),pct(roiValue(item))];
+      money(item.registrationCost,2),num(item.paidCount),money(item.paidAmount,2),money(item.paidCost,2),pct(item.dayThreeRoi),pct(roiValue(item))];
     return `<tr><th scope="row"><strong>${escape(item.name)}</strong><small>${escape(item.id)}</small></th><td>${channels(item)}</td>
       <td>${effectiveMaterialBadge(item)}</td>
       ${values.map(value => `<td class="align-end">${value}</td>`).join('')}
@@ -896,8 +988,12 @@ function krEditorRow(kr = {}) {
     </div><div class="kr-remove">${button('移除此项','remove-kr',{style:'text small danger'})}</div></fieldset>`;
 }
 function editOkr(id) {
-  const month = state.keys.month;
+  const month = state.keys.okr;
   const item = current().okrs.find(objective => objective.id === id);
+  if (item?.plan) {
+    editPlannedOkrActuals(item);
+    return;
+  }
   openModal(item ? '编辑月度 OKR' : '新增月度 OKR',`<p class="modal-help">${data.periodLabel('month',month)} · 实际值留空时记录为未录入。</p>
     <div class="field-grid">${textField('目标名称','title',item?.title,{required:true,max:100})}${textField('负责人 / 小组','owner',item?.owner,{max:40})}</div>
     <div class="kr-editor" id="kr-editor">${(item?.krs ?? [{}]).map(krEditorRow).join('')}</div>
@@ -915,6 +1011,29 @@ function editOkr(id) {
       const update = { id:item?.id ?? uid(), month, title:requiredText(form,'title','目标名称'), owner:str(form,'owner'), krs };
       const saved = changeWorkspace(ws => ({...ws,okrs:data.mergeBy(ws.okrs,[update],entry => entry.id)}));
       finishEdit('月度 OKR 已保存。',saved);
+    }
+  });
+}
+
+function editPlannedOkrActuals(item) {
+  const fields = item.plan.groups.map((group,index) => `<fieldset><legend>KR${index + 1} ${escape(group.title)}</legend>
+    <div class="field-grid">${krsInGroup(item,group).map(kr => textField(kr.title + '（' + kr.unit + '）','actual-' + kr.id,kr.current ?? '',{
+      ...decimal,required:false,extra:kr.unit === '%' ? 'min="0" max="100" step="0.01"' : decimal.extra
+    })).join('')}</div></fieldset>`).join('');
+  openModal('更新 OKR 实绩',`<p class="modal-help">${data.periodLabel('month',item.month)} · 实绩可留空。</p>
+    <div class="kr-editor">${fields}</div>`,{
+    save:'保存实绩',wide:true,
+    handler:form => {
+      const changes = new Map();
+      for (const kr of item.krs) {
+        const entered = str(form,'actual-' + kr.id);
+        const value = entered === '' ? null : Number(entered);
+        if (value !== kr.current) changes.set(kr.id,value);
+      }
+      const saved = changeWorkspace(ws => ({...ws,okrs:ws.okrs.map(objective => objective.id === item.id
+        ? {...objective,krs:objective.krs.map(kr => changes.has(kr.id) ? {...kr,current:changes.get(kr.id)} : kr)}
+        : objective)}));
+      finishEdit('OKR 实绩已保存。',saved);
     }
   });
 }
@@ -958,7 +1077,9 @@ function viewCreative(id) {
     <div class="creative-meta"><span class="direction-chip">${escape(item.direction)}</span>${channels(item)}<span class="code">${escape(item.id)}</span></div>
     <dl class="creative-stats detail-stats"><div><dt>素材消耗</dt><dd>${money(item.spend,scope.native ? 2 : 0)}</dd></div>
       <div><dt>首日付费 ROI</dt><dd>${pct(item.dayOneRoi)}</dd></div>
-      <div><dt>${costName}</dt><dd>${money(item.paidCost,2)}</dd></div><div><dt>7 日付费 ROI</dt><dd>${pct(roiValue(item))}</dd></div></dl>
+      <div><dt>${costName}</dt><dd>${money(item.paidCost,2)}</dd></div>
+      ${item.dayThreeRoi == null ? '' : `<div><dt>3 日付费 ROI</dt><dd>${pct(item.dayThreeRoi)}</dd></div>`}
+      <div><dt>7 日付费 ROI</dt><dd>${pct(roiValue(item))}</dd></div></dl>
     <p class="modal-help">${assessment(item.dayOneRoi)} 底线 ≥ ${floorLabel}。${payDetail}${item.paidAmount !== null ? '报表付费金额 ' + money(item.paidAmount,2) + '。' : ''}</p>
     <div class="detail-note"><h3>前三秒钩子</h3><p>${escape(note.hook) || '还没有记录。'}</p></div>
     <div class="detail-note"><h3>创意拆解与复用建议</h3><p>${escape(note.insight) || '还没有记录。'}</p></div>`, {
@@ -1030,17 +1151,19 @@ function importDialog(kind) {
         const records = [], sources = [];
         for (const file of files) {
           try {
-            if (isWithdrawn(file.name)) throw new Error('该批报表已从项目撤下。');
+            if (isWithdrawnFile(file.name)) throw new Error('该批报表已从项目撤下。');
             const fileText = await file.text();
             const imported = reporting.parse(fileText,file.name);
+            if (imported.reports.some(isWithdrawnReport)) throw new Error('报表覆盖了已撤下的日期，请按保留区间重新导出。');
             records.push(...imported.records);
             sources.push(...imported.reports);
           } catch (error) {
             throw new Error(file.name + ' · ' + error.message);
           }
         }
-        const unique = data.mergeBy([],records,data.recordKey);
+        const unique = data.mergeBy([],records.filter(row => !isWithdrawnRecord(row)),data.recordKey);
         const uniqueReports = data.mergeBy([],sources,report => report.id);
+        if (!unique.length && !uniqueReports.length) throw new Error('没有可统计的素材记录。');
         const newest = reporting.newestDate({records:unique,reports:uniqueReports});
         const saved = changeWorkspace(ws => {
           const existingReports = reporting.reports(ws);
@@ -1113,7 +1236,7 @@ const actions = {
     if (has(state.modes,state.page) && modeOptions(state.page,modes).includes(value)) {
       state.modes[state.page] = value;
       state.overviewLimit = 8;
-      state.libraryLimit = 12;
+      state.libraryLimit = libraryPageSize;
       render(element.id);
     }
   },
@@ -1123,13 +1246,13 @@ const actions = {
     state.keys.report = value;
     state.modes[page] = 'report';
     state.overviewLimit = 8;
-    state.libraryLimit = 12;
+    state.libraryLimit = libraryPageSize;
     if (state.page === page) render('period-report');
     else navigate(page);
     window.scrollTo(0,0);
   },
   'library-list'(value,element) {
-    if (!['candidates','qualified'].includes(value)) return;
+    if (!['candidates','qualified','above'].includes(value)) return;
     state.libraryList = value;
     render(element.id);
   },
@@ -1138,11 +1261,11 @@ const actions = {
     state.libraryPlatform = state.platform;
     state.direction = 'all';
     state.librarySearch = '';
-    state.libraryLimit = 12;
+    state.libraryLimit = libraryPageSize;
     navigate('library');
   },
   'more-overview'() { state.overviewLimit += 8; render(); },
-  'more-library'() { state.libraryLimit += 12; render(); },
+  'more-library'() { state.libraryLimit += libraryPageSize; render(); },
   'direction-primary'(value,element) {
     state.primaryDirection = state.primaryDirection === value ? '' : value;
     state.directionDimension = 'topic';
@@ -1235,7 +1358,7 @@ view.addEventListener('change',event => {
   else if (event.target.type === 'checkbox') state[field] = event.target.checked;
   else state[field] = event.target.value;
   state.overviewLimit = 8;
-  state.libraryLimit = 12;
+  state.libraryLimit = libraryPageSize;
   render(event.target.id);
 });
 view.addEventListener('input',event => {
@@ -1244,7 +1367,7 @@ view.addEventListener('input',event => {
   state[field] = event.target.value;
   if (event.isComposing) return;
   state.overviewLimit = 8;
-  state.libraryLimit = 12;
+  state.libraryLimit = libraryPageSize;
   render(event.target.id,event.target.selectionStart);
 });
 view.addEventListener('compositionend',event => {
@@ -1252,7 +1375,7 @@ view.addEventListener('compositionend',event => {
   if (field) {
     state[field] = event.target.value;
     state.overviewLimit = 8;
-    state.libraryLimit = 12;
+    state.libraryLimit = libraryPageSize;
     render(event.target.id,event.target.selectionStart);
   }
 });
@@ -1307,7 +1430,9 @@ window.addEventListener('hashchange',() => {
 });
 window.addEventListener('storage',event => {
   if (readOnly || event.key !== storageKey || unsavedWorkspace) return;
-  workspace = hydrate(load(data.empty()));
+  const saved = load(data.empty());
+  workspace = hydrate(saved);
+  if (hasWithdrawnData(saved)) unsavedWorkspace = !persist(workspace);
   render();
 });
 
