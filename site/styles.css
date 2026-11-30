@@ -334,6 +334,7 @@ ul { padding: 0; margin: 0; list-style: none; }
 .okr-group-notes li::marker { color: var(--accent); }
 .okr-execution h3 { margin: .3rem 0 .68rem; }
 .okr-execution-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(23rem,100%),1fr)); gap: .8rem; }
+.okr-execution-head { display: flex; align-items: start; justify-content: space-between; gap: .55rem; }
 .okr-execution h4 { font-size: .98rem; }
 .okr-execution article > p { color: var(--accent-dark); font-size: .82rem; margin-top: .3rem; }
 .okr-execution dl { display: grid; gap: .7rem; }
@@ -348,7 +349,7 @@ ul { padding: 0; margin: 0; list-style: none; }
 .review-link { margin: .75rem 0 0 auto; display: flex; width: fit-content; }
 .review-observations { margin-bottom: .85rem; }
 .review-workbook { margin-bottom: .95rem; }
-.review-workbook > .section-title { margin: .92rem 0 .57rem; }
+.review-workbook > .section-toolbar { margin: .92rem 0 .57rem; }
 .review-workbook-list { display: grid; gap: .45rem; padding: 0 1.16rem .9rem 2.05rem;
   list-style: disc; color: var(--muted); font-size: .86rem; line-height: 1.55; }
 .review-workbook-list li::marker { color: var(--accent); }
@@ -412,6 +413,8 @@ ul { padding: 0; margin: 0; list-style: none; }
 .kr-editor legend { font-size: .83rem; font-weight: 700; color: #554069; padding: 0 .32rem; }
 .kr-fields { display: grid; grid-template-columns: .85fr 1fr 1fr .75fr; gap: .55rem; margin-top: .52rem; }
 .kr-remove { display: flex; justify-content: end; }
+.modal-body .remove-choice { display: flex; align-items: center; gap: .42rem; margin: .55rem 0 0;
+  color: var(--rose); min-height: 1.6rem; }
 .toast { position: fixed; left: calc(50% + var(--sidebar)/2); bottom: 1.35rem; z-index: 8; max-width: min(36rem,calc(100% - 1.5rem)); color: #fff; background: #312548; box-shadow: 0 6px 26px #24203e2c; padding: .64rem .95rem; border-radius: .65rem; font-size: .88rem; transform: translate(-50%,.45rem); opacity: 0; pointer-events: none; transition: opacity .16s ease,transform .16s ease; }
 .toast.show { opacity: 1; transform: translate(-50%,0); }
 .no-script { margin: 2rem; }

@@ -9,7 +9,8 @@ const data = PetData;
 const reporting = PetReports;
 const readOnly = document.body.classList.contains('read-only');
 const editActions = new Set(['import','template','restore','export-all','export-backup','export-period','export-direction',
-  'add-direction','edit-direction','add-okr','edit-okr','add-kr','remove-kr','edit-review','edit-note','rules']);
+  'add-direction','edit-direction','add-okr','edit-okr','add-kr','remove-kr','edit-review','edit-note','rules',
+  'edit-workbook-review','edit-okr-intro','edit-okr-group','edit-okr-execution']);
 const storageKey = 'pet-review.v1.actual';
 const heroAsset = 'assets/hero.webp';
 const launchLabel = new Intl.DateTimeFormat('zh-CN',{dateStyle:'long',timeZone:'UTC'}).format(new Date(data.launch));
@@ -35,8 +36,10 @@ function load(fallback) {
 const embedded = document.querySelector('#embedded-workspace');
 const supplied = embedded ? JSON.parse(embedded.textContent) : null;
 const packagedReports = supplied?.reports ?? (typeof PetInitialReports === 'undefined' ? [] : PetInitialReports);
-const privateOkrPlans = readOnly ? [] : JSON.parse(document.querySelector('#private-okr-plans')?.textContent ?? '[]');
+const packagedOkrs = supplied?.okrs ?? (readOnly ? [] : JSON.parse(document.querySelector('#private-okr-plans')?.textContent ?? '[]'));
+const packagedReviews = supplied?.reviews ?? (readOnly ? [] : JSON.parse(document.querySelector('#private-written-reviews')?.textContent ?? '[]'));
 const privateReview = readOnly ? null : JSON.parse(document.querySelector('#private-workbook-review')?.textContent ?? 'null');
+const reviewKey = item => item.mode + '|' + item.key;
 const withdrawn = JSON.parse(document.querySelector('#withdrawn-sources')?.textContent ?? '{}');
 const withdrawnFiles = Array.isArray(withdrawn) ? withdrawn : withdrawn.files ?? [];
 const withdrawnDates = new Set(withdrawn.dates ?? []);
@@ -57,13 +60,15 @@ function hydrate(saved) {
   const retained = reporting.reports(saved).filter(report => !isWithdrawnReport(report) && !packaged.some(item =>
     item.id === report.id && item.fileName === report.fileName && item.metricVersion > (report.metricVersion ?? 1)));
   const localOkrs = saved.okrs ?? [];
-  const plans = privateOkrPlans.map(item => {
+  const plans = packagedOkrs.map(item => {
     const previous = localOkrs.find(objective => objective.id === item.id);
+    if (previous?.contentEdited && previous.plan) return previous;
     const actuals = new Map(previous?.krs.map(kr => [kr.id,kr.current]));
-    return { ...item, krs:item.krs.map(kr => ({...kr,current:actuals.get(kr.id) ?? null})) };
+    return { ...item, krs:item.krs.map(kr => ({...kr,current:actuals.has(kr.id) ? actuals.get(kr.id) : kr.current ?? null})) };
   });
   return { ...saved, rules, records:saved.records.filter(row => !isWithdrawnRecord(row)),
-    okrs:data.mergeBy(localOkrs,plans,item => item.id), reports:data.mergeBy(packaged,retained,report => report.id).map(report =>
+    okrs:data.mergeBy(localOkrs,plans,item => item.id), reviews:data.mergeBy(packagedReviews,saved.reviews ?? [],reviewKey),
+    reports:data.mergeBy(packaged,retained,report => report.id).map(report =>
     report.cutoff === undefined && /\d点\d/.test(report.fileName) ? reporting.restore([report])[0] : report) };
 }
 
@@ -127,7 +132,7 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, character =>
 const icon = (name, className = '') => `<svg class="icon ${className}" aria-hidden="true"><use href="#i-${name}"></use></svg>`;
 const button = (label, action, { style = '', symbol = '', id = '', value = '', className = '' } = {}) =>
   readOnly && editActions.has(action) ? '' :
-    `<button type="button" class="button ${style} ${className}" data-action="${action}"${id ? ` id="${id}"` : ''}${value ? ` data-value="${escape(value)}"` : ''}>${symbol ? icon(symbol) : ''}${escape(label)}</button>`;
+    `<button type="button" class="button ${style} ${className}" data-action="${action}"${id ? ` id="${escape(id)}"` : ''}${value ? ` data-value="${escape(value)}"` : ''}>${symbol ? icon(symbol) : ''}${escape(label)}</button>`;
 const external = (label, url, style = 'text') => data.safeUrl(url) ?
   `<a class="button ${style}" href="${escape(data.safeUrl(url))}" target="_blank" rel="noopener noreferrer">${icon('link')}${escape(label)}</a>` : '';
 const formatter = new Map();
@@ -669,27 +674,36 @@ function plannedObjectiveCard(item) {
   const recorded = item.krs.some(kr => kr.current !== null);
   return `<article class="okr-plan">
     <section class="panel okr-card">
-      <div class="okr-top"><div><h2>${escape(item.title)}</h2><p class="okr-description">${escape(description)}</p></div>
-        <div>${pill(recorded ? '已录实绩' : '实绩待录',recorded ? 'purple' : '')}
-          ${button('更新实绩','edit-okr',{style:'text small',symbol:'pencil',value:item.id})}</div></div>
-      <dl class="okr-context" aria-label="前置共识">${context.map(info =>
-        `<div><dt>${escape(info.title)}</dt><dd>${escape(info.text)}</dd></div>`).join('')}</dl>
+      <div class="okr-top"><div><h2>${escape(item.title)}</h2>
+        ${item.owner ? `<p>${escape(item.owner)}</p>` : ''}
+        ${description ? `<p class="okr-description">${escape(description)}</p>` : ''}</div>
+        <div>${item.krs.length ? pill(recorded ? '已录实绩' : '实绩待录',recorded ? 'purple' : '') : ''}
+          ${button('编辑目标','edit-okr-intro',{style:'text small',symbol:'pencil',value:item.id,id:'okr-intro-' + item.id})}
+          ${item.krs.length ? button('更新实绩','edit-okr',{style:'text small',value:item.id}) : ''}</div></div>
+      ${context.length ? `<dl class="okr-context" aria-label="前置共识">${context.map(info =>
+        `<div><dt>${escape(info.title)}</dt><dd>${escape(info.text)}</dd></div>`).join('')}</dl>` : ''}
     </section>
-    ${groups.map((group,index) => `<section class="panel okr-group">
-      <div class="panel-head"><h3><span>KR${index + 1}</span> ${escape(group.title)}</h3></div>
-      <div class="table-scroll" tabindex="0" role="region" aria-label="${escape(group.title)}指标">
+    ${groups.map((group,index) => {
+      const metrics = krsInGroup(item,group);
+      return `<section class="panel okr-group">
+      <div class="panel-head"><h3><span>KR${index + 1}</span> ${escape(group.title)}</h3>
+        ${button('编辑 KR','edit-okr-group',{style:'text small',symbol:'pencil',value:JSON.stringify([item.id,group.key]),id:'okr-group-' + item.id + '-' + group.key})}</div>
+      ${metrics.length ? `<div class="table-scroll" tabindex="0" role="region" aria-label="${escape(group.title)}指标">
         <table class="report-table okr-metrics"><thead><tr><th scope="col">指标</th><th scope="col" class="align-end">目标</th>
           <th scope="col">参考基准</th><th scope="col" class="align-end">实绩</th></tr></thead>
-        <tbody>${krsInGroup(item,group).map(kr => `<tr><th scope="row">${escape(kr.title)}</th>
+        <tbody>${metrics.map(kr => `<tr><th scope="row">${escape(kr.title)}</th>
           <td class="align-end"><strong>${okrTargetSign(kr)} ${okrValue(kr.target,kr)}</strong></td>
           <td>${escape(kr.baseline || '—')}</td>
-          <td class="align-end">${kr.current === null ? '—' : okrValue(kr.current,kr)}</td></tr>`).join('')}</tbody></table></div>
-      <ul class="okr-group-notes">${group.notes.map(note => `<li>${escape(note)}</li>`).join('')}</ul>
-    </section>`).join('')}
-    <section class="okr-execution"><h3>配套落地执行计划</h3><div class="okr-execution-grid">${execution.map(lane =>
-      `<article class="panel okr-card"><h4>${escape(lane.title)}</h4><p>${escape(lane.focus)}</p>
-        <dl>${lane.steps.map(step => `<div><dt>${escape(step.title)}</dt><dd>${escape(step.text)}</dd></div>`).join('')}</dl>
-      </article>`).join('')}</div></section>
+          <td class="align-end">${kr.current === null ? '—' : okrValue(kr.current,kr)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+      ${group.notes.length ? `<ul class="okr-group-notes">${group.notes.map(note => `<li>${escape(note)}</li>`).join('')}</ul>` : ''}
+    </section>`;
+    }).join('')}
+    ${execution.length ? `<section class="okr-execution"><h3>配套落地执行计划</h3><div class="okr-execution-grid">${execution.map(lane =>
+      `<article class="panel okr-card"><div class="okr-execution-head"><h4>${escape(lane.title)}</h4>
+        ${button('编辑计划','edit-okr-execution',{style:'text small',symbol:'pencil',value:JSON.stringify([item.id,lane.key]),id:'okr-plan-' + item.id + '-' + lane.key})}</div>
+        ${lane.focus ? `<p>${escape(lane.focus)}</p>` : ''}
+        ${lane.steps.length ? `<dl>${lane.steps.map(step => `<div><dt>${escape(step.title)}</dt><dd>${escape(step.text)}</dd></div>`).join('')}</dl>` : ''}
+      </article>`).join('')}</div></section>` : ''}
   </article>`;
 }
 
@@ -705,7 +719,7 @@ function renderOkr() {
   const scope = reporting.select(current(),data.period('month',month));
   const reference = scope.reports.length ? `<section class="panel okr-reference"><div class="panel-head"><div><h2>本月投放参考</h2>
     <p>已导入区间消耗 ${money(reporting.totals(scope).spend,2)}。目标值由项目负责人填写。</p></div></div></section>` : '';
-  return `${pageTitle('月度 OKR','按月记录目标与关键结果，手动更新实际完成值。','target')}
+  return `${pageTitle('月度 OKR',readOnly ? '按月查看目标、关键结果与实绩。' : '按月记录目标与关键结果，手动更新实际完成值。','target')}
     <div class="panel page-bar">${periodSelector('month','okr')}${add}</div>
     ${items.length ? summaryStrip([['月度目标',num(items.length)],['关键结果',num(count)],progress]) : ''}
     ${items.length ? `<div class="okr-list">${items.map(objectiveCard).join('')}</div>` :
@@ -713,27 +727,30 @@ function renderOkr() {
     ${reference}`;
 }
 
-const reviewKey = item => item.mode + '|' + item.key;
 const getReview = (mode,key) => current().reviews.find(item => item.mode === mode && item.key === key);
 const getNote = id => has(current().notes,id) ? current().notes[id] : { hook:'', insight:'', url:'' };
+const getWorkbookReview = reportId => reportId === privateReview?.reportId
+  ? {...privateReview,...current().workbookReviews?.find(item => item.reportId === reportId)} : null;
 function workbookReview(scope) {
   if (!privateReview) return '';
   const report = scope.reports.find(entry => entry.id === privateReview.reportId);
   if (!report) return '';
+  const review = getWorkbookReview(report.id);
   const stats = reporting.totals({rows:report.rows,reports:[report]});
   const items = data.groupCreatives(report.rows).filter(data.isCreative);
   const top = data.spendTop15(items);
   const share = stats.spend > 0 ? top.reduce((sum,item) => sum + item.spend,0) / stats.spend : null;
   const above = stats.dayOneRoi == null ? '—' : num(items.filter(item => item.dayOneRoi > stats.dayOneRoi).length);
   return `<section class="review-workbook" aria-labelledby="review-workbook-title">
-    <div class="section-title"><h2 id="review-workbook-title">素材数据复盘</h2>
-      <p>${reporting.dayLabel(report,true)} · ${escape(privateReview.source)}</p></div>
+    <div class="section-toolbar"><div class="section-title"><h2 id="review-workbook-title">素材数据复盘</h2>
+      <p>${reporting.dayLabel(report,true)} · ${escape(review.source)}</p></div>
+      ${button('编辑素材复盘','edit-workbook-review',{style:'small',symbol:'pencil',value:report.id,id:'edit-workbook-review'})}</div>
     ${summaryStrip([['素材数',num(items.length)],['Top 15 消耗占比',pct(share)],['高于首日大盘基准',above + ' 条']])}
-    <div class="review-grid">${privateReview.sections.map(section => `<section class="panel">
+    ${review.sections.length ? `<div class="review-grid">${review.sections.map(section => `<section class="panel">
       <div class="panel-head"><h3>${escape(section.title)}</h3></div>
       <ul class="review-workbook-list">${section.items.map(item => `<li>${escape(item)}</li>`).join('')}</ul>
-    </section>`).join('')}</div>
-    <p class="native-caption">腾讯原始报表的综合归因 ROI 为首日 ${pct(stats.dayOneRoi)}、3 日 ${pct(stats.dayThreeRoi)}、7 日 ${pct(stats.reportRoi)}。${escape(privateReview.roiNote)}</p>
+    </section>`).join('')}</div>` : ''}
+    <p class="native-caption">腾讯原始报表的综合归因 ROI 为首日 ${pct(stats.dayOneRoi)}、3 日 ${pct(stats.dayThreeRoi)}、7 日 ${pct(stats.reportRoi)}。${escape(review.roiNote)}</p>
   </section>`;
 }
 
@@ -761,7 +778,7 @@ function renderReview() {
     return `<tr><th scope="row">${metric.name}</th><td class="align-end">${metric.fmt(p)}</td><td class="align-end spend-cell">${metric.fmt(v)}</td>
       <td class="align-end">${changeBadge(metric,v,p)}</td></tr>`;
   }).join('');
-  return `${pageTitle('周月复盘','记录本期结论，回看素材表现和下一步行动。','report')}
+  return `${pageTitle('周月复盘',readOnly ? '查看本期结论、素材表现和下一步行动。' : '记录本期结论，回看素材表现和下一步行动。','report')}
     <div class="panel page-bar"><div class="controls">${modeSelector('review')}${periodSelector(mode)}${platformSelector('reviewPlatform',state.reviewPlatform)}</div>${edit}</div>
     ${sourceObservations ? `<section class="panel review-observations"><div class="panel-head"><h2>报表摘要</h2></div>
       <ul class="observation-list">${sourceObservations}</ul></section>` : ''}
@@ -888,9 +905,9 @@ function openModal(title, body, { footer = '', save = '', handler = null, wide =
 function closeModal() {
   if (!formPending && dialog.open) dialog.close();
 }
-function finishEdit(message, saved) {
+function finishEdit(message, saved, focusId = '') {
   dialog.close();
-  render();
+  render(focusId);
   changedMessage(message,saved);
 }
 
@@ -1037,6 +1054,134 @@ function editPlannedOkrActuals(item) {
     }
   });
 }
+
+const getPlannedOkr = id => current().okrs.find(item => item.id === id && item.plan);
+const textLines = value => value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+const removeChoice = (label,name,value = 'yes') => `<label class="remove-choice">
+  <input type="checkbox" name="${name}" value="${escape(value)}">${escape(label)}</label>`;
+
+function entryFields(entries, bodyLabel = '正文') {
+  const fields = entries.length ? entries : [{title:'',text:''}];
+  return `<div class="kr-editor">${fields.map((entry,index) => `<fieldset><legend>条目 ${index + 1}</legend>
+    ${textField('标题','entry-title',entry.title,{max:140})}
+    ${textarea(bodyLabel,'entry-text',entry.text)}</fieldset>`).join('')}</div>`;
+}
+function readEntries(form) {
+  const titles = form.getAll('entry-title');
+  return form.getAll('entry-text').flatMap((body,index) => {
+    const text = body.trim();
+    if (!text) return [];
+    const title = titles[index].trim();
+    if (!title) throw new Error('请填写保留条目的标题。');
+    return [{title,text}];
+  });
+}
+function savePlannedContent(id, update, focusId) {
+  const saved = changeWorkspace(ws => ({...ws,okrs:ws.okrs.map(item => item.id === id
+    ? {...update(item),contentEdited:true} : item)}));
+  finishEdit('OKR 内容已保存。',saved,focusId);
+}
+
+function editOkrIntro(id,trigger) {
+  const item = getPlannedOkr(id);
+  if (!item) return;
+  openModal('编辑 OKR 目标',`<p class="modal-help">清空前置共识的正文可移除该条目。</p>
+    <div class="field-grid">${textField('目标名称','title',item.title,{required:true,max:100})}
+      ${textField('负责人 / 小组','owner',item.owner,{max:40})}${textarea('目标说明','description',item.plan.description)}</div>
+    ${entryFields(item.plan.context,'前置共识正文')}`,{
+    save:'保存修改',wide:true,
+    handler: form => {
+      const title = requiredText(form,'title','目标名称');
+      const context = readEntries(form);
+      const description = str(form,'description');
+      const owner = str(form,'owner');
+      savePlannedContent(id,objective => ({...objective,title,owner,plan:{...objective.plan,description,context}}),trigger.id);
+    }
+  });
+}
+
+function editOkrGroup(value,trigger) {
+  const [id,key] = JSON.parse(value);
+  const item = getPlannedOkr(id);
+  const group = item?.plan.groups.find(entry => entry.key === key);
+  if (!group) return;
+  const metrics = krsInGroup(item,group);
+  const fields = metrics.map(kr => `<fieldset><legend>${escape(kr.title)}</legend>
+    <div class="field-grid">
+      ${textField('指标名称','title-' + kr.id,kr.title,{max:140})}
+      ${menuField('目标口径','op-' + kr.id,[['gte','至少'],['lte','至多']],kr.op)}
+      ${textField('目标值','target-' + kr.id,kr.target,{...decimal,required:false})}
+      ${textField('单位','unit-' + kr.id,kr.unit,{max:12})}
+      ${textField('参考基准','baseline-' + kr.id,kr.baseline,{max:200,className:'span-all'})}
+    </div>${removeChoice('移除此指标','remove-metric',kr.id)}</fieldset>`).join('');
+  openModal('编辑 KR',`<p class="modal-help">说明每行一条。勾选移除后，保存修改生效。</p>
+    <div class="field-grid">${textField('KR 标题','group-title',group.title,{className:'span-all',max:140})}
+    ${textarea('说明','group-notes',group.notes.join('\n'))}</div>
+    <div class="kr-editor">${fields}</div>
+    ${removeChoice('移除这条 KR 及其指标','remove-group')}`,{
+    save:'保存修改',wide:true,
+    handler: form => {
+      const removeGroup = form.has('remove-group');
+      const removed = new Set(form.getAll('remove-metric'));
+      const updated = new Map();
+      let replacement = null;
+      if (!removeGroup) {
+        replacement = {...group,title:requiredText(form,'group-title','KR 标题'), notes:textLines(str(form,'group-notes'))};
+        for (const kr of metrics) {
+          if (removed.has(kr.id)) continue;
+          const entered = str(form,'target-' + kr.id);
+          const target = Number(entered);
+          if (!entered || !Number.isFinite(target) || target < 0) throw new Error('请为保留的指标填写有效目标值。');
+          updated.set(kr.id,{title:requiredText(form,'title-' + kr.id,'指标名称'),target,
+            op:str(form,'op-' + kr.id) === 'lte' ? 'lte' : 'gte',unit:str(form,'unit-' + kr.id),baseline:str(form,'baseline-' + kr.id)});
+        }
+      }
+      savePlannedContent(id,objective => ({
+        ...objective,
+        plan:{...objective.plan,groups:objective.plan.groups.flatMap(entry => entry.key !== key ? [entry] : replacement ? [replacement] : [])},
+        krs:objective.krs.filter(kr => kr.group !== key || (!removeGroup && !removed.has(kr.id)))
+          .map(kr => updated.has(kr.id) ? {...kr,...updated.get(kr.id)} : kr)
+      }),removeGroup ? 'okr-intro-' + id : trigger.id);
+    }
+  });
+}
+
+function editOkrExecution(value,trigger) {
+  const [id,key] = JSON.parse(value);
+  const item = getPlannedOkr(id);
+  const lane = item?.plan.execution.find(entry => entry.key === key);
+  if (!lane) return;
+  openModal('编辑执行计划',`<p class="modal-help">清空条目正文可移除条目。勾选移除后，保存修改生效。</p>
+    <div class="field-grid">${textField('计划标题','lane-title',lane.title,{max:140})}
+      ${textField('重点说明','lane-focus',lane.focus,{max:200})}</div>
+    ${entryFields(lane.steps)}${removeChoice('移除这一块执行计划','remove-lane')}`,{
+    save:'保存修改',wide:true,
+    handler: form => {
+      const replacement = form.has('remove-lane') ? null :
+        {...lane,title:requiredText(form,'lane-title','计划标题'),focus:str(form,'lane-focus'),steps:readEntries(form)};
+      savePlannedContent(id,objective => ({...objective,plan:{...objective.plan,execution:objective.plan.execution
+        .flatMap(entry => entry.key !== key ? [entry] : replacement ? [replacement] : [])}}),
+      replacement ? trigger.id : 'okr-intro-' + id);
+    }
+  });
+}
+
+function editWorkbookReview(reportId,trigger) {
+  const review = getWorkbookReview(reportId);
+  if (!review) return;
+  openModal('编辑素材复盘',`<p class="modal-help">每行一条，可直接修改或删减。清空整段正文可移除该部分。</p>
+    ${entryFields(review.sections.map(section => ({title:section.title,text:section.items.join('\n')})),'复盘正文')}
+    ${textarea('ROI 口径备注','roi-note',review.roiNote)}`,{
+    save:'保存修改',wide:true,
+    handler: form => {
+      const update = {reportId,roiNote:str(form,'roi-note'),sections:readEntries(form)
+        .map(entry => ({title:entry.title,items:textLines(entry.text)}))};
+      const saved = changeWorkspace(ws => ({...ws,workbookReviews:data.mergeBy(ws.workbookReviews ?? [],[update],item => item.reportId)}));
+      finishEdit('素材复盘已保存。',saved,trigger.id);
+    }
+  });
+}
+
 function editReview() {
   const mode = state.modes.review;
   const key = state.keys[mode];
@@ -1138,12 +1283,13 @@ function importDialog(kind) {
         const input = await files[0].text();
         const imported = data.readBackup(input);
         const backupSource = JSON.parse(input).workspace;
-        const restored = reporting.restore(backupSource.reports).filter(report => !isWithdrawn(report.fileName));
+        const restored = reporting.restore(backupSource.reports).filter(report => !isWithdrawnReport(report));
         const rules = hydrate({...imported,customRules:backupSource.customRules === true}).rules;
         const saved = changeWorkspace(ws => ({...ws,records:merge(ws,imported.records),
           reports:data.mergeBy(reporting.reports(ws),restored,report => report.id),
           directions:data.mergeBy(ws.directions,imported.directions,item => item.id),
           okrs:data.mergeBy(ws.okrs,imported.okrs,item => item.id), reviews:data.mergeBy(ws.reviews,imported.reviews,reviewKey),
+          workbookReviews:data.mergeBy(ws.workbookReviews ?? [],imported.workbookReviews,item => item.reportId),
           notes:{...ws.notes,...imported.notes},rules,customRules:true}));
         resetFilters();
         finishEdit('项目备份已导入。',saved);
@@ -1281,7 +1427,11 @@ const actions = {
   'edit-direction':editDirection,
   'add-okr'() { editOkr(); },
   'edit-okr':editOkr,
+  'edit-okr-intro':editOkrIntro,
+  'edit-okr-group':editOkrGroup,
+  'edit-okr-execution':editOkrExecution,
   'edit-review':editReview,
+  'edit-workbook-review':editWorkbookReview,
   'add-kr'() {
     const editor = dialog.querySelector('#kr-editor');
     editor.insertAdjacentHTML('beforeend',krEditorRow());

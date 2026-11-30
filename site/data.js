@@ -332,7 +332,7 @@ const PetData = (() => {
   }
 
   function empty() {
-    return { records: [], reports: [], directions: [], okrs: [], reviews: [], notes: {}, rules: { ...emptyRules }, updated: '' };
+    return { records: [], reports: [], directions: [], okrs: [], reviews: [], workbookReviews: [], notes: {}, rules: { ...emptyRules }, updated: '' };
   }
 
   const allowedStatuses = ['待测试', '测试中', '可放量', '已归档'];
@@ -347,6 +347,9 @@ const PetData = (() => {
     const data = file.workspace;
     const cleaned = empty();
     const str = (v, max = 4000) => typeof v === 'string' ? v.trim().slice(0, max) : '';
+    const list = value => Array.isArray(value) ? value.filter(Boolean) : [];
+    const lines = value => list(value).map(text => str(text)).filter(Boolean);
+    const titled = value => list(value).map(entry => ({title:str(entry.title,140),text:str(entry.text)})).filter(entry => entry.title && entry.text);
     const validMonth = value => /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
     const nonnegative = v => typeof v === 'number' && Number.isFinite(v) && v >= 0;
     for (const key of ['records', 'directions', 'okrs', 'reviews']) {
@@ -362,7 +365,14 @@ const PetData = (() => {
         brief: str(item.brief), url: safeUrl(item.url) };
     });
     cleaned.okrs = data.okrs.map(item => {
-      if (!item?.id || !validMonth(item.month) || !str(item.title) || !Array.isArray(item.krs) || !item.krs.length) {
+      const plan = item?.plan && Array.isArray(item.plan.groups) ? {
+        description:str(item.plan.description),context:titled(item.plan.context),
+        groups:list(item.plan.groups).map(group => ({key:str(group.key,80),title:str(group.title,140),notes:lines(group.notes)}))
+          .filter(group => group.key && group.title),
+        execution:list(item.plan.execution).map((lane,index) => ({key:str(lane.key,80) || String(index + 1),
+          title:str(lane.title,140),focus:str(lane.focus,200),steps:titled(lane.steps)})).filter(lane => lane.title)
+      } : null;
+      if (!item?.id || !validMonth(item.month) || !str(item.title) || !Array.isArray(item.krs) || (!item.krs.length && !plan)) {
         throw new Error('备份中的 OKR 字段有误。');
       }
       const krs = item.krs.map(kr => {
@@ -371,10 +381,16 @@ const PetData = (() => {
         }
         const id = str(kr.id, 80);
         return { ...(id ? {id} : {}), title: str(kr.title, 140), unit: str(kr.unit, 12), target: kr.target, current: kr.current,
-          op: kr.op === 'lte' ? 'lte' : 'gte' };
+          op: kr.op === 'lte' ? 'lte' : 'gte', ...(plan ? {group:str(kr.group,80),baseline:str(kr.baseline,200)} : {}) };
       });
-      return { id: str(item.id), month: item.month, title: str(item.title, 100), owner: str(item.owner, 40), krs };
+      return { id: str(item.id), month: item.month, title: str(item.title, 100), owner: str(item.owner, 40), krs,
+        ...(plan ? {plan,contentEdited:item.contentEdited === true} : {}) };
     });
+    cleaned.workbookReviews = list(data.workbookReviews).map(item => ({
+      reportId:str(item.reportId,120),roiNote:str(item.roiNote),
+      sections:list(item.sections).map(section => ({title:str(section.title,140),items:lines(section.items)}))
+        .filter(section => section.title && section.items.length)
+    })).filter(item => item.reportId);
     cleaned.reviews = data.reviews.map(item => {
       if (!item || !['week', 'month'].includes(item.mode) || typeof item.key !== 'string' ||
         (item.mode === 'month' ? !validMonth(item.key) : !/^\d{4}-\d{2}-\d{2}$/.test(item.key) || Number.isNaN(+dateOf(item.key)) || dayKey(dateOf(item.key)) !== item.key)) {
