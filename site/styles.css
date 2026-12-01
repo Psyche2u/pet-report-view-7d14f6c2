@@ -351,8 +351,19 @@ ul { padding: 0; margin: 0; list-style: none; }
 .review-workbook { margin-bottom: .95rem; }
 .review-workbook > .section-toolbar { margin: .92rem 0 .57rem; }
 .review-workbook-list { display: grid; gap: .45rem; padding: 0 1.16rem .9rem 2.05rem;
-  list-style: disc; color: var(--muted); font-size: .86rem; line-height: 1.55; }
+  list-style: disc; color: var(--muted); font-size: .92rem; line-height: 1.65; }
 .review-workbook-list li::marker { color: var(--accent); }
+.review-figures { margin-top: .8rem; }
+.review-figures summary { padding: 1rem 1.16rem; cursor: pointer; font-weight: 700; }
+.review-figures summary::marker { color: var(--accent); }
+.review-figures-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,22rem),1fr));
+  padding: 0 1.16rem 1rem; gap: 1rem; }
+.review-figures figure { margin: 0; min-width: 0; }
+.review-figure-image { display: block; border: 1px solid var(--line); border-radius: .65rem; padding: .35rem; background: #faf9fc; }
+.review-figure-image:hover { border-color: var(--accent); }
+.review-figure-image img { display: block; width: 100%; height: auto; aspect-ratio: 2 / 1; object-fit: contain; }
+.review-figures figcaption { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
+  gap: .4rem .7rem; margin-top: .43rem; font-size: .88rem; }
 .observation-list { display: grid; gap: .4rem; padding: 0 1.16rem 1rem; color: var(--muted); font-size: .86rem; }
 .observation-list li { display: flex; flex-wrap: wrap; gap: .17rem .7rem; }
 .observation-list strong { color: var(--ink); font-weight: 690; }

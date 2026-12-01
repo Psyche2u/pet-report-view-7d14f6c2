@@ -61,12 +61,7 @@ function hydrate(saved) {
   const retained = reporting.reports(saved).filter(report => !isWithdrawnReport(report) && !packaged.some(item =>
     item.id === report.id && item.fileName === report.fileName && item.metricVersion > (report.metricVersion ?? 1)));
   const localOkrs = saved.okrs ?? [];
-  const plans = packagedOkrs.map(item => {
-    const previous = localOkrs.find(objective => objective.id === item.id);
-    if (previous?.contentEdited && previous.plan) return previous;
-    const actuals = new Map(previous?.krs.map(kr => [kr.id,kr.current]));
-    return { ...item, krs:item.krs.map(kr => ({...kr,current:actuals.has(kr.id) ? actuals.get(kr.id) : kr.current ?? null})) };
-  });
+  const plans = packagedOkrs.map(item => data.mergePackagedOkr(item,localOkrs.find(objective => objective.id === item.id)));
   return { ...saved, rules, records:saved.records.filter(row => !isWithdrawnRecord(row)),
     okrs:data.mergeBy(localOkrs,plans,item => item.id), reviews:data.mergeBy(packagedReviews,saved.reviews ?? [],reviewKey),
     reports:data.mergeBy(packaged,retained,report => report.id).map(report =>
@@ -688,7 +683,7 @@ function plannedObjectiveCard(item) {
     ${groups.map((group,index) => {
       const metrics = krsInGroup(item,group);
       return `<section class="panel okr-group">
-      <div class="panel-head"><h3><span>KR${index + 1}</span> ${escape(group.title)}</h3>
+      <div class="panel-head"><h3><span>KR${group.number ?? index + 1}</span> ${escape(group.title)}</h3>
         ${button('编辑 KR','edit-okr-group',{style:'text small',symbol:'pencil',value:JSON.stringify([item.id,group.key]),id:'okr-group-' + item.id + '-' + group.key})}</div>
       ${metrics.length ? `<div class="table-scroll" tabindex="0" role="region" aria-label="${escape(group.title)}指标">
         <table class="report-table okr-metrics"><thead><tr><th scope="col">指标</th><th scope="col" class="align-end">目标</th>
@@ -733,21 +728,41 @@ const getReview = (mode,key) => current().reviews.find(item => item.mode === mod
 const getNote = id => has(current().notes,id) ? current().notes[id] : { hook:'', insight:'', url:'' };
 const getWorkbookReview = reportId => reportId === privateReview?.reportId
   ? {...privateReview,...current().workbookReviews?.find(item => item.reportId === reportId)} : null;
+function reviewFigures(figures) {
+  return `<details class="panel review-figures">
+    <summary>查看原始图表与数据表</summary>
+    <div class="review-figures-grid">${figures.map(({title,image,file}) => `<figure>
+      <a class="review-figure-image" href="${escape(image.src)}"
+        aria-label="查看${escape(title)}原图"${image.src.startsWith('data:') ? ' download="' + escape(image.name) + '"' : ' target="_blank" rel="noopener noreferrer"'}>
+        <img src="${escape(image.src)}" alt="" loading="lazy" width="${image.width}" height="${image.height}">
+      </a>
+      <figcaption><span>${escape(title)}</span>
+        ${file ? `<a class="button small" href="${escape(file.src)}" download="${escape(file.name)}"
+          aria-label="下载${escape(title)} Excel 表格">${icon('download')}下载 Excel</a>` : ''}</figcaption>
+    </figure>`).join('')}</div>
+  </details>`;
+}
+
 function workbookReview(scope) {
   const archive = privateReview?.archive;
-  if (!archive || scope.range.start > archive.start || scope.range.end < archive.end ||
+  if (!archive || scope.range.start > archive.end || scope.range.end < archive.end ||
     (scope.platform !== 'all' && scope.platform !== archive.platform)) return '';
   const review = getWorkbookReview(privateReview.reportId);
+  const {sourceDocument,figures} = privateReview;
   return `<section class="review-workbook" aria-labelledby="review-workbook-title">
-    <div class="section-toolbar"><div class="section-title"><h2 id="review-workbook-title">素材数据复盘</h2>
+    <div class="section-toolbar"><div class="section-title"><h2 id="review-workbook-title">${escape(review.title || '素材数据复盘')}</h2>
       <p>${reporting.dayLabel(archive,true)} · ${escape(review.source)}</p></div>
-      ${button('编辑素材复盘','edit-workbook-review',{style:'small',symbol:'pencil',value:review.reportId,id:'edit-workbook-review'})}</div>
+      <div class="controls">
+        ${sourceDocument ? `<a class="button small" href="${escape(sourceDocument.src)}" download="${escape(sourceDocument.name)}">${icon('download')}下载原始复盘（Word）</a>` : ''}
+        ${button('编辑素材复盘','edit-workbook-review',{style:'small',symbol:'pencil',value:review.reportId,id:'edit-workbook-review'})}
+      </div></div>
     ${summaryStrip([['素材数',num(archive.count)],['Top 15 消耗占比',pct(archive.topShare)],['高于首日大盘基准',num(archive.above) + ' 条']])}
     ${review.sections.length ? `<div class="review-grid">${review.sections.map(section => `<section class="panel">
       <div class="panel-head"><h3>${escape(section.title)}</h3></div>
       <ul class="review-workbook-list">${section.items.map(item => `<li>${escape(item)}</li>`).join('')}</ul>
     </section>`).join('')}</div>` : ''}
-    <p class="native-caption">该复盘区间的综合归因 ROI 为首日 ${pct(archive.dayOneRoi)}、3 日 ${pct(archive.dayThreeRoi)}、7 日 ${pct(archive.reportRoi)}。${escape(review.roiNote)}</p>
+    <p class="native-caption">同区间腾讯素材报表的综合归因 ROI 为首日 ${pct(archive.dayOneRoi)}、3 日 ${pct(archive.dayThreeRoi)}、7 日 ${pct(archive.reportRoi)}。${escape(review.roiNote)}</p>
+    ${figures?.length ? reviewFigures(figures) : ''}
   </section>`;
 }
 
@@ -777,9 +792,9 @@ function renderReview() {
   }).join('');
   return `${pageTitle('周月复盘',readOnly ? '查看本期结论、素材表现和下一步行动。' : '记录本期结论，回看素材表现和下一步行动。','report')}
     <div class="panel page-bar"><div class="controls">${modeSelector('review')}${periodSelector(mode)}${platformSelector('reviewPlatform',state.reviewPlatform)}</div>${edit}</div>
+    ${workbookReview(scope)}
     ${sourceObservations ? `<section class="panel review-observations"><div class="panel-head"><h2>报表摘要</h2></div>
       <ul class="observation-list">${sourceObservations}</ul></section>` : ''}
-    ${workbookReview(scope)}
     <div class="review-grid"><section class="panel"><div class="panel-head"><h2>本期结论</h2></div>
       <p class="review-text">${escape(doc?.conclusion) || '还没有填写本期结论。'}</p></section>
     <section class="panel"><div class="panel-head"><h2>下一步行动</h2></div>
@@ -1030,10 +1045,14 @@ function editOkr(id) {
 }
 
 function editPlannedOkrActuals(item) {
-  const fields = item.plan.groups.map((group,index) => `<fieldset><legend>KR${index + 1} ${escape(group.title)}</legend>
-    <div class="field-grid">${krsInGroup(item,group).map(kr => textField(kr.title + '（' + kr.unit + '）','actual-' + kr.id,kr.current ?? '',{
-      ...decimal,required:false,extra:kr.unit === '%' ? 'min="0" max="100" step="0.01"' : decimal.extra
-    })).join('')}</div></fieldset>`).join('');
+  const fields = item.plan.groups.map((group,index) => {
+    const metrics = krsInGroup(item,group);
+    if (!metrics.length) return '';
+    return `<fieldset><legend>KR${group.number ?? index + 1} ${escape(group.title)}</legend>
+      <div class="field-grid">${metrics.map(kr => textField(kr.title + '（' + kr.unit + '）','actual-' + kr.id,kr.current ?? '',{
+        ...decimal,required:false,extra:kr.unit === '%' ? 'min="0" max="100" step="0.01"' : decimal.extra
+      })).join('')}</div></fieldset>`;
+  }).join('');
   openModal('更新 OKR 实绩',`<p class="modal-help">${data.periodLabel('month',item.month)} · 实绩可留空。</p>
     <div class="kr-editor">${fields}</div>`,{
     save:'保存实绩',wide:true,
@@ -1114,8 +1133,8 @@ function editOkrGroup(value,trigger) {
   openModal('编辑 KR',`<p class="modal-help">说明每行一条。勾选移除后，保存修改生效。</p>
     <div class="field-grid">${textField('KR 标题','group-title',group.title,{className:'span-all',max:140})}
     ${textarea('说明','group-notes',group.notes.join('\n'))}</div>
-    <div class="kr-editor">${fields}</div>
-    ${removeChoice('移除这条 KR 及其指标','remove-group')}`,{
+    ${fields ? `<div class="kr-editor">${fields}</div>` : ''}
+    ${removeChoice(metrics.length ? '移除这条 KR 及其指标' : '移除这条 KR','remove-group')}`,{
     save:'保存修改',wide:true,
     handler: form => {
       const removeGroup = form.has('remove-group');

@@ -331,6 +331,20 @@ const PetData = (() => {
     return [...new Map([...items, ...updates].map(item => [key(item), item])).values()];
   }
 
+  function mergePackagedOkr(packaged, previous) {
+    if (previous?.contentEdited && previous.plan) {
+      const revision = packaged.planRevision ?? 0;
+      const previousRevision = previous.planRevision ?? 0;
+      if (previousRevision >= revision) return previous;
+      const knownGroups = new Set(previous.plan.groups.map(group => group.key));
+      const additions = packaged.plan.groups.filter(group =>
+        group.introducedIn > previousRevision && !knownGroups.has(group.key));
+      return {...previous,planRevision:revision,plan:{...previous.plan,groups:[...previous.plan.groups,...additions]}};
+    }
+    const actuals = new Map(previous?.krs.map(kr => [kr.id,kr.current]));
+    return {...packaged,krs:packaged.krs.map(kr => ({...kr,current:actuals.has(kr.id) ? actuals.get(kr.id) : kr.current ?? null}))};
+  }
+
   function empty() {
     return { records: [], reports: [], directions: [], okrs: [], reviews: [], workbookReviews: [], notes: {}, rules: { ...emptyRules }, updated: '' };
   }
@@ -352,6 +366,7 @@ const PetData = (() => {
     const titled = value => list(value).map(entry => ({title:str(entry.title,140),text:str(entry.text)})).filter(entry => entry.title && entry.text);
     const validMonth = value => /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
     const nonnegative = v => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+    const positiveInteger = v => Number.isInteger(v) && v > 0;
     for (const key of ['records', 'directions', 'okrs', 'reviews']) {
       if (!Array.isArray(data[key])) throw new Error('备份文件缺少项目数据。');
     }
@@ -367,7 +382,12 @@ const PetData = (() => {
     cleaned.okrs = data.okrs.map(item => {
       const plan = item?.plan && Array.isArray(item.plan.groups) ? {
         description:str(item.plan.description),context:titled(item.plan.context),
-        groups:list(item.plan.groups).map(group => ({key:str(group.key,80),title:str(group.title,140),notes:lines(group.notes)}))
+        groups:list(item.plan.groups).map(group => ({
+          key:str(group.key,80),title:str(group.title,140),notes:lines(group.notes),
+          ...(positiveInteger(group.number) ? {number:group.number} : {}),
+          ...(positiveInteger(group.introducedIn) ? {introducedIn:group.introducedIn} : {}),
+          ...(group.private === true ? {private:true} : {})
+        }))
           .filter(group => group.key && group.title),
         execution:list(item.plan.execution).map((lane,index) => ({key:str(lane.key,80) || String(index + 1),
           title:str(lane.title,140),focus:str(lane.focus,200),steps:titled(lane.steps)})).filter(lane => lane.title)
@@ -384,7 +404,8 @@ const PetData = (() => {
           op: kr.op === 'lte' ? 'lte' : 'gte', ...(plan ? {group:str(kr.group,80),baseline:str(kr.baseline,200)} : {}) };
       });
       return { id: str(item.id), month: item.month, title: str(item.title, 100), owner: str(item.owner, 40), krs,
-        ...(plan ? {plan,contentEdited:item.contentEdited === true} : {}) };
+        ...(plan ? {plan,contentEdited:item.contentEdited === true} : {}),
+        ...(plan && positiveInteger(item.planRevision) ? {planRevision:item.planRevision} : {}) };
     });
     cleaned.workbookReviews = list(data.workbookReviews).map(item => ({
       reportId:str(item.reportId,120),roiNote:str(item.roiNote),
@@ -412,5 +433,5 @@ const PetData = (() => {
   return { launch, dayOneFloor, effectiveMaterialRule, modes, platforms, emptyRules, dayKey, shift, days, today, keyFor, period, previous, projectRange, periodLabel, shortDay,
     periodChoices, buckets, filter, stats, groupCreatives, platformMix, hit, meetsDayOne, isEffectiveMaterial, sorted, isCreative, spendTop15,
     safeUrl, csvRows, readCsv, writeCsv, csvCell,
-    recordKey, mergeBy, empty, readBackup, allowedStatuses };
+    recordKey, mergeBy, mergePackagedOkr, empty, readBackup, allowedStatuses };
 })();
