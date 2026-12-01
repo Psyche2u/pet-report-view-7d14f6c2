@@ -43,10 +43,11 @@ const reviewKey = item => item.mode + '|' + item.key;
 const withdrawn = JSON.parse(document.querySelector('#withdrawn-sources')?.textContent ?? '{}');
 const withdrawnFiles = Array.isArray(withdrawn) ? withdrawn : withdrawn.files ?? [];
 const withdrawnDates = new Set(withdrawn.dates ?? []);
+const replacedReports = new Set(withdrawn.reports ?? []);
 const isWithdrawnFile = name => withdrawnFiles.some(suffix => String(name ?? '').endsWith(suffix));
 const isWithdrawnRecord = row => withdrawnDates.has(row.date);
-const isWithdrawnReport = report => isWithdrawnFile(report.fileName) ||
-  [...withdrawnDates].some(day => report.start <= day && report.end >= day);
+const isWithdrawnReport = report => replacedReports.has(report.id) ||
+  isWithdrawnFile(report.fileName) || (report.start === report.end && withdrawnDates.has(report.start));
 const hasWithdrawnData = ws => ws.records.some(isWithdrawnRecord) || reporting.reports(ws).some(isWithdrawnReport);
 
 function hydrate(saved) {
@@ -89,7 +90,8 @@ const current = () => workspace;
 function persist(value) {
   if (readOnly) return false;
   try {
-    localStorage.setItem(storageKey, JSON.stringify(value));
+    const importedReports = reporting.reports(value).filter(report => !packagedReports.includes(report));
+    localStorage.setItem(storageKey, JSON.stringify({...value,reports:importedReports}));
     return true;
   } catch {
     return false;
@@ -732,25 +734,20 @@ const getNote = id => has(current().notes,id) ? current().notes[id] : { hook:'',
 const getWorkbookReview = reportId => reportId === privateReview?.reportId
   ? {...privateReview,...current().workbookReviews?.find(item => item.reportId === reportId)} : null;
 function workbookReview(scope) {
-  if (!privateReview) return '';
-  const report = scope.reports.find(entry => entry.id === privateReview.reportId);
-  if (!report) return '';
-  const review = getWorkbookReview(report.id);
-  const stats = reporting.totals({rows:report.rows,reports:[report]});
-  const items = data.groupCreatives(report.rows).filter(data.isCreative);
-  const top = data.spendTop15(items);
-  const share = stats.spend > 0 ? top.reduce((sum,item) => sum + item.spend,0) / stats.spend : null;
-  const above = stats.dayOneRoi == null ? '—' : num(items.filter(item => item.dayOneRoi > stats.dayOneRoi).length);
+  const archive = privateReview?.archive;
+  if (!archive || scope.range.start > archive.start || scope.range.end < archive.end ||
+    (scope.platform !== 'all' && scope.platform !== archive.platform)) return '';
+  const review = getWorkbookReview(privateReview.reportId);
   return `<section class="review-workbook" aria-labelledby="review-workbook-title">
     <div class="section-toolbar"><div class="section-title"><h2 id="review-workbook-title">素材数据复盘</h2>
-      <p>${reporting.dayLabel(report,true)} · ${escape(review.source)}</p></div>
-      ${button('编辑素材复盘','edit-workbook-review',{style:'small',symbol:'pencil',value:report.id,id:'edit-workbook-review'})}</div>
-    ${summaryStrip([['素材数',num(items.length)],['Top 15 消耗占比',pct(share)],['高于首日大盘基准',above + ' 条']])}
+      <p>${reporting.dayLabel(archive,true)} · ${escape(review.source)}</p></div>
+      ${button('编辑素材复盘','edit-workbook-review',{style:'small',symbol:'pencil',value:review.reportId,id:'edit-workbook-review'})}</div>
+    ${summaryStrip([['素材数',num(archive.count)],['Top 15 消耗占比',pct(archive.topShare)],['高于首日大盘基准',num(archive.above) + ' 条']])}
     ${review.sections.length ? `<div class="review-grid">${review.sections.map(section => `<section class="panel">
       <div class="panel-head"><h3>${escape(section.title)}</h3></div>
       <ul class="review-workbook-list">${section.items.map(item => `<li>${escape(item)}</li>`).join('')}</ul>
     </section>`).join('')}</div>` : ''}
-    <p class="native-caption">腾讯原始报表的综合归因 ROI 为首日 ${pct(stats.dayOneRoi)}、3 日 ${pct(stats.dayThreeRoi)}、7 日 ${pct(stats.reportRoi)}。${escape(review.roiNote)}</p>
+    <p class="native-caption">该复盘区间的综合归因 ROI 为首日 ${pct(archive.dayOneRoi)}、3 日 ${pct(archive.dayThreeRoi)}、7 日 ${pct(archive.reportRoi)}。${escape(review.roiNote)}</p>
   </section>`;
 }
 
@@ -1300,7 +1297,7 @@ function importDialog(kind) {
             if (isWithdrawnFile(file.name)) throw new Error('该批报表已从项目撤下。');
             const fileText = await file.text();
             const imported = reporting.parse(fileText,file.name);
-            if (imported.reports.some(isWithdrawnReport)) throw new Error('报表覆盖了已撤下的日期，请按保留区间重新导出。');
+            if (imported.reports.some(isWithdrawnReport)) throw new Error('这份报表已撤下或被更新报表替换。');
             records.push(...imported.records);
             sources.push(...imported.reports);
           } catch (error) {
