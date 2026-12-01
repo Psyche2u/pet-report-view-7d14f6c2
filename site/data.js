@@ -409,7 +409,8 @@ const PetData = (() => {
     });
     cleaned.workbookReviews = list(data.workbookReviews).map(item => ({
       reportId:str(item.reportId,120),roiNote:str(item.roiNote),
-      sections:list(item.sections).map(section => ({title:str(section.title,140),items:lines(section.items)}))
+      sections:list(item.sections).map(section => ({title:str(section.title,140),items:lines(section.items),
+        ...(str(section.key,80) ? {key:str(section.key,80)} : {})}))
         .filter(section => section.title && section.items.length)
     })).filter(item => item.reportId);
     cleaned.reviews = data.reviews.map(item => {

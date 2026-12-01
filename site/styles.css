@@ -344,25 +344,20 @@ ul { padding: 0; margin: 0; list-style: none; }
 .kr-number, .kr-progress { color: #61566f; font-variant-numeric: tabular-nums; }
 .kr-progress { text-align: right; }
 .kr-item .meter { margin: 0; }
-.review-grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: .9rem; }
-.review-text { padding: .15rem 1.16rem 1.15rem; color: #514760; font-size: .91rem; line-height: 1.67; min-height: 6.3rem; white-space: pre-wrap; }
-.review-link { margin: .75rem 0 0 auto; display: flex; width: fit-content; }
-.review-observations { margin-bottom: .85rem; }
 .review-workbook { margin-bottom: .95rem; }
 .review-workbook > .section-toolbar { margin: .92rem 0 .57rem; }
-.review-workbook-list { display: grid; gap: .45rem; padding: 0 1.16rem .9rem 2.05rem;
-  list-style: disc; color: var(--muted); font-size: .92rem; line-height: 1.65; }
-.review-workbook-list li::marker { color: var(--accent); }
-.review-figures { margin-top: .8rem; }
-.review-figures summary { padding: 1rem 1.16rem; cursor: pointer; font-weight: 700; }
-.review-figures summary::marker { color: var(--accent); }
-.review-figures-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,22rem),1fr));
-  padding: 0 1.16rem 1rem; gap: 1rem; }
-.review-figures figure { margin: 0; min-width: 0; }
-.review-figure-image { display: block; border: 1px solid var(--line); border-radius: .65rem; padding: .35rem; background: #faf9fc; }
+.review-document { padding: clamp(1rem,3.4vw,2.45rem); display: grid; gap: 1.7rem; }
+.review-document section { display: grid; gap: .7rem; min-width: 0; }
+.review-document section + section { border-top: 1px solid var(--line); padding-top: 1.35rem; }
+.review-document h3 { font-size: 1.22rem; line-height: 1.4; }
+.review-document h4 { font-size: 1rem; margin-top: .3rem; }
+.review-document p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.68; color: var(--muted); }
+.review-supplement summary { padding: 1rem 1.16rem; cursor: pointer; font-weight: 650; }
+.review-inline-figure { margin: .1rem 0 .45rem; min-width: 0; }
+.review-figure-image { display: block; border: 1px solid var(--line); border-radius: .55rem; padding: .3rem; background: #fff; }
 .review-figure-image:hover { border-color: var(--accent); }
-.review-figure-image img { display: block; width: 100%; height: auto; aspect-ratio: 2 / 1; object-fit: contain; }
-.review-figures figcaption { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
+.review-figure-image img { display: block; width: 100%; height: auto; }
+.review-inline-figure figcaption { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
   gap: .4rem .7rem; margin-top: .43rem; font-size: .88rem; }
 .publication-fields { display: grid; gap: .75rem; }
 .publication-fields fieldset { display: grid; gap: .45rem; min-width: 0; border: 1px solid var(--line);
@@ -374,6 +369,8 @@ ul { padding: 0; margin: 0; list-style: none; }
 .publication-review-preview summary { cursor: pointer; }
 .publication-review-preview p { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: .42rem; font-size: .88rem; }
 .publication-review-preview label { margin-top: .45rem; }
+.auto-sync-status { display: flex; justify-content: flex-end; align-items: center; gap: .4rem;
+  padding: .35rem 1.25rem 0; color: var(--muted); font-size: .82rem; }
 .observation-list { display: grid; gap: .4rem; padding: 0 1.16rem 1rem; color: var(--muted); font-size: .86rem; }
 .observation-list li { display: flex; flex-wrap: wrap; gap: .17rem .7rem; }
 .observation-list strong { color: var(--ink); font-weight: 690; }
@@ -497,7 +494,7 @@ ul { padding: 0; margin: 0; list-style: none; }
   .hero::after { width: 14rem; height: 14rem; right: -4rem; top: -2.8rem; }
   .section-toolbar { margin-top: 1rem; }
   .section-title p { font-size: .77rem; }
-  .analysis-grid, .review-grid, .data-grid { grid-template-columns: minmax(0,1fr); }
+  .analysis-grid, .data-grid { grid-template-columns: minmax(0,1fr); }
   .segmented button { padding-inline: .58rem; }
   .mix-body { grid-template-columns: minmax(6.5rem,.8fr) minmax(0,1.35fr); align-items: center; gap: .65rem; }
   .donut { width: 7.3rem; height: 7.3rem; }

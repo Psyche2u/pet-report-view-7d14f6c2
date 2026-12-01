@@ -10,7 +10,8 @@ const reporting = PetReports;
 const readOnly = document.body.classList.contains('read-only');
 const editActions = new Set(['import','template','restore','export-all','export-backup','export-period','export-direction',
   'add-direction','edit-direction','add-okr','edit-okr','add-kr','remove-kr','edit-review','edit-note','rules',
-  'edit-workbook-review','edit-okr-intro','edit-okr-group','edit-okr-execution','publish-viewer']);
+  'edit-workbook-review','edit-okr-intro','edit-okr-group','edit-okr-execution','publish-viewer',
+  'edit-public-review','edit-public-kr','retry-auto-sync']);
 const storageKey = 'pet-review.v1.actual';
 const publicationHost = 'https://pet-creative-review-live.secretchant10.chatgpt.site';
 const publicationApi = publicationHost + '/api/workspace';
@@ -127,10 +128,17 @@ function resetFilters(primaryDate) {
   setDates(primaryDate);
 }
 
-function changeWorkspace(change) {
+function changeWorkspace(change,{autoPublish = true} = {}) {
   const base = unsavedWorkspace ? workspace : hydrate(load(workspace));
   workspace = hydrate({ ...change(base), updated:new Date().toISOString() });
+  if (liveEditor && autoPublish) {
+    const event = collectPublicationEdits(base,workspace);
+    if (event) workspace.pendingAutoSync = [...(base.pendingAutoSync ?? []),event];
+  }
   unsavedWorkspace = !persist(workspace);
+  if (liveEditor && !unsavedWorkspace && workspace.pendingAutoSync?.length) {
+    queueMicrotask(() => flushAutoSync(true));
+  }
   return !unsavedWorkspace;
 }
 
@@ -694,7 +702,9 @@ function plannedObjectiveCard(item) {
       const metrics = krsInGroup(item,group);
       return `<section class="panel okr-group">
       <div class="panel-head"><h3><span>KR${group.number ?? index + 1}</span> ${escape(group.title)}</h3>
-        ${button('编辑 KR','edit-okr-group',{style:'text small',symbol:'pencil',value:JSON.stringify([item.id,group.key]),id:'okr-group-' + item.id + '-' + group.key})}</div>
+        <div class="controls">${liveEditor && group.key === 'creative-collaboration' ?
+          button('编辑公开要点','edit-public-kr',{style:'text small',value:item.id}) : ''}
+        ${button('编辑 KR','edit-okr-group',{style:'text small',symbol:'pencil',value:JSON.stringify([item.id,group.key]),id:'okr-group-' + item.id + '-' + group.key})}</div></div>
       ${metrics.length ? `<div class="table-scroll" tabindex="0" role="region" aria-label="${escape(group.title)}指标">
         <table class="report-table okr-metrics"><thead><tr><th scope="col">指标</th><th scope="col" class="align-end">目标</th>
           <th scope="col">参考基准</th><th scope="col" class="align-end">实绩</th></tr></thead>
@@ -738,10 +748,8 @@ const getReview = (mode,key) => current().reviews.find(item => item.mode === mod
 const getNote = id => has(current().notes,id) ? current().notes[id] : { hook:'', insight:'', url:'' };
 const getWorkbookReview = reportId => reportId === privateReview?.reportId
   ? {...privateReview,...current().workbookReviews?.find(item => item.reportId === reportId)} : null;
-function reviewFigures(figures) {
-  return `<details class="panel review-figures">
-    <summary>查看原始图表与数据表</summary>
-    <div class="review-figures-grid">${figures.map(({title,image,file}) => `<figure>
+function reviewFigure({title,image,file}) {
+  return `<figure class="review-inline-figure">
       <a class="review-figure-image" href="${escape(image.src)}"
         aria-label="查看${escape(title)}原图"${image.src.startsWith('data:') ? ' download="' + escape(image.name) + '"' : ' target="_blank" rel="noopener noreferrer"'}>
         <img src="${escape(image.src)}" alt="" loading="lazy" width="${image.width}" height="${image.height}">
@@ -749,8 +757,36 @@ function reviewFigures(figures) {
       <figcaption><span>${escape(title)}</span>
         ${file ? `<a class="button small" href="${escape(file.src)}" download="${escape(file.name)}"
           aria-label="下载${escape(title)} Excel 表格">${icon('download')}下载 Excel</a>` : ''}</figcaption>
-    </figure>`).join('')}</div>
-  </details>`;
+    </figure>`;
+}
+
+function workbookSections(review) {
+  const originalKeys = new Map(privateReview.sections.map(section => [section.title,section.key]));
+  return review.sections.map(section => ({...section,key:section.key ?? originalKeys.get(section.title)}));
+}
+
+function reviewDocumentBody(review) {
+  const sections = workbookSections(review);
+  const byKey = new Map(sections.filter(section => section.key).map(section => [section.key,section]));
+  const placed = new Set();
+  const blocks = (privateReview.layout ?? []).map(block => {
+    const content = block.parts.map(part => {
+      if (part.figure != null) {
+        const picture = privateReview.figures?.[part.figure];
+        return picture ? reviewFigure(picture) : '';
+      }
+      const section = byKey.get(part.section);
+      if (!section) return '';
+      placed.add(section);
+      const items = section.items.slice(part.start,part.end);
+      const label = part.label && part.start === undefined && part.end === undefined ? section.title : part.label;
+      return items.length ? (label ? `<h4>${escape(label)}</h4>` : '') +
+        items.map(item => `<p>${escape(item)}</p>`).join('') : '';
+    }).join('');
+    return content ? `<section><h3>${escape(block.title)}</h3>${content}</section>` : '';
+  });
+  return blocks.join('') + sections.filter(section => !placed.has(section))
+    .map(section => `<section><h3>${escape(section.title)}</h3>${section.items.map(item => `<p>${escape(item)}</p>`).join('')}</section>`).join('');
 }
 
 function workbookReview(scope) {
@@ -758,67 +794,42 @@ function workbookReview(scope) {
   if (!archive || scope.range.start > archive.end || scope.range.end < archive.end ||
     (scope.platform !== 'all' && scope.platform !== archive.platform)) return '';
   const review = getWorkbookReview(privateReview.reportId);
-  const {sourceDocument,figures} = privateReview;
+  const {sourceDocument} = privateReview;
   return `<section class="review-workbook" aria-labelledby="review-workbook-title">
     <div class="section-toolbar"><div class="section-title"><h2 id="review-workbook-title">${escape(review.title || '素材数据复盘')}</h2>
-      <p>${reporting.dayLabel(archive,true)} · ${escape(review.source)}</p></div>
+      </div>
       <div class="controls">
         ${sourceDocument ? `<a class="button small" href="${escape(sourceDocument.src)}" download="${escape(sourceDocument.name)}">${icon('download')}下载原始复盘（Word）</a>` : ''}
         ${button('编辑素材复盘','edit-workbook-review',{style:'small',symbol:'pencil',value:review.reportId,id:'edit-workbook-review'})}
       </div></div>
-    ${summaryStrip([['素材数',num(archive.count)],['Top 15 消耗占比',pct(archive.topShare)],['高于首日大盘基准',num(archive.above) + ' 条']])}
-    ${review.sections.length ? `<div class="review-grid">${review.sections.map(section => `<section class="panel">
-      <div class="panel-head"><h3>${escape(section.title)}</h3></div>
-      <ul class="review-workbook-list">${section.items.map(item => `<li>${escape(item)}</li>`).join('')}</ul>
-    </section>`).join('')}</div>` : ''}
-    <p class="native-caption">同区间腾讯素材报表的综合归因 ROI 为首日 ${pct(archive.dayOneRoi)}、3 日 ${pct(archive.dayThreeRoi)}、7 日 ${pct(archive.reportRoi)}。${escape(review.roiNote)}</p>
-    ${figures?.length ? reviewFigures(figures) : ''}
+    <article class="panel review-document">
+      ${reviewDocumentBody(review)}
+      ${review.roiNote ? `<p class="native-caption">${escape(review.roiNote)}</p>` : ''}
+    </article>
   </section>`;
 }
 
 function renderReview() {
   const scope = selection('review');
-  const {mode,key,range,rows} = scope;
+  const {mode,key} = scope;
   const doc = getReview(mode,key);
-  const oldRange = data.previous(mode,key);
-  const prior = reporting.select(current(),oldRange,state.reviewPlatform);
-  const oldRows = prior.rows;
-  const active = data.stats(rows), old = data.stats(oldRows);
-  const edit = button(doc ? '编辑复盘' : '填写复盘','edit-review',{style:'primary',symbol:doc ? 'pencil' : 'plus'});
-  const dateHeading = period => rangeText(period);
-  const sourceObservations = scope.reports.map(report => {
-    const best = data.sorted(data.groupCreatives(report.rows),'spend')[0];
-    if (!best || best.spend <= 0) return '';
-    const s = reporting.totals({rows:report.rows,reports:[report]});
-    const costLabel = report.kind === 'tencent' ? '平均每次付费成本' : '报表付费成本';
-    const lead = s.dayOneRoi == null ? '' : '首日付费 ROI ' + pct(s.dayOneRoi) + '。';
-    const cost = s.paidCost == null ? '' : costLabel + ' ' + money(s.paidCost,2) + '。';
-    return `<li><strong>${reporting.reportLabel(report)}</strong><span>${lead}${cost}消耗最高的是 ${escape(best.code || best.name)}（${money(best.spend,2)}）。</span></li>`;
-  }).join('');
-  const summary = metricDefinitions.map(metric => {
-    const v = metric.get(active), p = metric.get(old);
-    return `<tr><th scope="row">${metric.name}</th><td class="align-end">${metric.fmt(p)}</td><td class="align-end spend-cell">${metric.fmt(v)}</td>
-      <td class="align-end">${changeBadge(metric,v,p)}</td></tr>`;
-  }).join('');
-  return `${pageTitle('周月复盘',readOnly ? '查看本期结论、素材表现和下一步行动。' : '记录本期结论，回看素材表现和下一步行动。','report')}
-    <div class="panel page-bar"><div class="controls">${modeSelector('review')}${periodSelector(mode)}${platformSelector('reviewPlatform',state.reviewPlatform)}</div>${edit}</div>
-    ${workbookReview(scope)}
-    ${sourceObservations ? `<section class="panel review-observations"><div class="panel-head"><h2>报表摘要</h2></div>
-      <ul class="observation-list">${sourceObservations}</ul></section>` : ''}
-    <div class="review-grid"><section class="panel"><div class="panel-head"><h2>本期结论</h2></div>
-      <p class="review-text">${escape(doc?.conclusion) || '还没有填写本期结论。'}</p></section>
-    <section class="panel"><div class="panel-head"><h2>下一步行动</h2></div>
-      <div class="review-text"><p>${escape(doc?.actions) || '还没有填写后续行动。'}</p>
-      ${doc?.url ? `<div class="review-link">${external('复盘资料',doc.url,'text small')}</div>` : ''}</div></section></div>
-    ${scope.native ? `<div class="table-panel">${reportPanel(scope,'按原始报表区间展示')}${directionTable(scope)}</div>` : prior.native ?
-      `<div class="table-panel">${reportPanel(prior,'上期有区间报表，可单独查看来源与口径')}</div>` : oldRange.end < data.launch ? '' :
-    `<section class="panel table-panel"><div class="panel-head"><div><h2>核心指标环比</h2>
-      <p>${escape(state.reviewPlatform === 'all' ? '全部平台' : state.reviewPlatform)}</p></div></div>
-      <div class="table-scroll" role="region" tabindex="0" aria-label="核心指标环比"><table class="report-table compare-table">
-      <thead><tr><th scope="col">指标</th><th scope="col" class="align-end">上期 · ${dateHeading(oldRange)}</th>
-      <th scope="col" class="align-end">本期 · ${dateHeading(range)}</th><th scope="col" class="align-end">变化</th></tr></thead>
-      <tbody>${summary}</tbody></table></div>
-      <div class="table-footer"><span>7 日 ROI 仅统计已回传 7 日回收的记录。</span></div></section>`}`;
+  const archive = workbookReview(scope);
+  const edit = button(archive ? '编辑补充复盘' : doc ? '编辑复盘' : '填写复盘','edit-review',
+    {style:archive ? '' : 'primary',symbol:doc ? 'pencil' : 'plus'});
+  const content = doc ? [
+    doc.conclusion ? `<section><h3>本期结论</h3><p>${escape(doc.conclusion)}</p></section>` : '',
+    doc.actions ? `<section><h3>下一步行动</h3><p>${escape(doc.actions)}</p></section>` : '',
+    doc.url ? external('复盘资料',doc.url,'text small') : ''
+  ].join('') : '';
+  const notes = content ? (archive ? `<details class="panel review-supplement"><summary>补充复盘</summary><div class="review-document">${content}</div></details>`
+    : `<article class="panel review-document">${content}</article>`) : '';
+  const reportLinks = scope.reports.length ? `<p class="native-caption"><a href="#overview" data-view="overview">查看投放总览</a></p>` : '';
+  const publicEdit = liveEditor && originalPublicSummaries.has(mode + '|' + key) ?
+    button('编辑公开复盘','edit-public-review',{style:'small',symbol:'pencil',value:mode + '|' + key}) : '';
+  return `${pageTitle('周月复盘','查看复盘说明和对应图表。','report')}
+    <div class="panel page-bar"><div class="controls">${modeSelector('review')}${periodSelector(mode)}${platformSelector('reviewPlatform',state.reviewPlatform)}</div><div class="controls">${edit}${publicEdit}</div></div>
+    ${archive}${notes}${archive || notes ? '' : '<section class="panel review-document"><p>本期还没有填写复盘。</p></section>'}
+    ${reportLinks}`;
 }
 
 function renderData() {
@@ -948,11 +959,11 @@ const str = (form,key) => String(form.get(key) ?? '').trim();
 
 async function publishedSnapshot(tag = '') {
   const response = await fetch(publicationApi,{
-    credentials:'omit',cache:'no-cache',headers:tag ? {'If-None-Match':tag} : {}
+    credentials:'omit',cache:'no-cache',headers:tag ? {'If-None-Match':tag} : {},signal:AbortSignal.timeout(12000)
   });
   if (response.status === 304) return null;
   const result = response.ok ? await response.json() : null;
-  const etag = response.headers.get('ETag');
+  const etag = response.headers.get('X-Published-Version') ?? response.headers.get('ETag')?.replace(/^W\//,'');
   if (result?.version !== 1 || !etag || !Array.isArray(result.workspace?.reports) ||
     !Array.isArray(result.workspace.okrs) || !Array.isArray(result.workspace.reviews)) {
     throw new Error('暂时无法读取查阅版，请稍后重试。');
@@ -960,11 +971,218 @@ async function publishedSnapshot(tag = '') {
   return {tag:etag, updatedAt:result.updatedAt, workspace:publicWorkspace(result.workspace)};
 }
 
+const originalPublicSummaries = new Set(['month|2026-11','week|2026-11-23']);
+const isPublicSummary = item => item.publishedSummary ?? originalPublicSummaries.has(reviewKey(item));
+const privateOkrGroup = group => group.private || group.key === 'creative-collaboration';
+const objectId = item => item.id;
+const krId = (item,index) => item.id || 'legacy-kr-' + index;
+const partId = item => item.key;
+const equivalentContent = (left,right) => left === right || JSON.stringify(left) === JSON.stringify(right);
+const automaticCollections = {
+  reports:objectId, records:data.recordKey, directions:objectId, reviews:reviewKey
+};
+
+function changedPublicFields(before,after,fields) {
+  return Object.fromEntries(fields.filter(key => !equivalentContent(before[key],after[key])).map(key => [key,after[key]]));
+}
+
+function editedParts(before,after,keyOf,fields,eligible = () => true) {
+  const incoming = new Map(after.map((part,index) => [keyOf(part,index),part]));
+  return before.flatMap((part,index) => {
+    if (!eligible(part)) return [];
+    const key = keyOf(part,index);
+    const current = incoming.get(key);
+    if (!current) return [{key,remove:true}];
+    const patch = changedPublicFields(part,current,fields);
+    return Object.keys(patch).length ? [{key,patch}] : [];
+  });
+}
+
+function objectEdits(before,after) {
+  const previous = new Map(before.map(item => [item.id,item]));
+  return after.flatMap(item => {
+    const old = previous.get(item.id);
+    if (!old || equivalentContent(old,item) || Boolean(old.plan) !== Boolean(item.plan)) return [];
+    const fields = changedPublicFields(old,item,['title','owner']);
+    const internal = new Set((old.plan?.groups ?? []).filter(privateOkrGroup).map(partId));
+    const krs = editedParts(old.krs,item.krs,krId,['title','op','target','current','unit','baseline'],kr => !internal.has(kr.group));
+    const plan = old.plan && {
+      fields:changedPublicFields(old.plan,item.plan,['description','context']),
+      groups:editedParts(old.plan.groups,item.plan.groups,partId,['title','notes'],group => !privateOkrGroup(group)),
+      execution:editedParts(old.plan.execution,item.plan.execution,partId,['title','focus','steps'])
+    };
+    return Object.keys(fields).length || krs.length || (plan && (Object.keys(plan.fields).length || plan.groups.length || plan.execution.length))
+      ? [{id:item.id,fields,krs,plan}] : [];
+  });
+}
+
+function collectPublicationEdits(before,after) {
+  const keys = {};
+  for (const [name,keyOf] of Object.entries(automaticCollections)) {
+    const prior = new Map(before[name].map(item => [keyOf(item),item]));
+    const changed = after[name].filter(item => !equivalentContent(item,prior.get(keyOf(item)))).map(keyOf);
+    if (changed.length) keys[name] = changed;
+  }
+  const notes = Object.keys(after.notes).filter(key => !equivalentContent(before.notes[key],after.notes[key]));
+  const okrs = objectEdits(before.okrs,after.okrs);
+  if (notes.length) keys.notes = notes;
+  return Object.keys(keys).length || okrs.length ? {id:uid(),keys,okrs} : null;
+}
+
+function revisePublishedParts(parts,edits,keyOf,eligible = () => true,stableMetricIds = false) {
+  if (!edits.length) return parts;
+  const updates = new Map(edits.map(edit => [edit.key,edit]));
+  return parts.flatMap((part,index) => {
+    if (!eligible(part)) return [part];
+    const key = keyOf(part,index);
+    const edit = updates.get(key);
+    if (edit?.remove) return [];
+    const adjusted = edit ? {...part,...edit.patch} : part;
+    return [stableMetricIds && !part.id ? {...adjusted,id:key} : adjusted];
+  });
+}
+
+function applyAutoEdits(published,draft,events) {
+  const merged = {...published};
+  for (const [name,keyOf] of Object.entries(automaticCollections)) {
+    const keys = new Set(events.flatMap(event => event.keys[name] ?? []));
+    if (!keys.size) continue;
+    const updates = name === 'reports' ? draft.reports.map(publicReport) : draft[name];
+    const byKey = new Map(updates.filter(item => keys.has(keyOf(item))).map(item => [keyOf(item),item]));
+    merged[name] = merged[name].map(item => {
+      if (name === 'reviews' && isPublicSummary(item)) return item;
+      const changed = byKey.get(keyOf(item));
+      return changed ? {...item,...changed} : item;
+    });
+  }
+  const noteKeys = new Set(events.flatMap(event => event.keys.notes ?? []));
+  if (noteKeys.size) {
+    merged.notes = Object.fromEntries(Object.entries(published.notes).map(([id,note]) =>
+      [id,noteKeys.has(id) && has(draft.notes,id) ? draft.notes[id] : note]));
+  }
+  for (const {okrs} of events) {
+    if (!okrs.length) continue;
+    const updates = new Map(okrs.map(okr => [okr.id,okr]));
+    merged.okrs = merged.okrs.map(okr => {
+      const edit = updates.get(okr.id);
+      if (!edit || Boolean(edit.plan) !== Boolean(okr.plan)) return okr;
+      const next = {...okr,...edit.fields};
+      if (okr.plan) {
+        next.plan = {...okr.plan,...edit.plan.fields,
+          groups:revisePublishedParts(okr.plan.groups,edit.plan.groups,partId,
+            group => !privateOkrGroup(group) && !group.publishedSummary),
+          execution:revisePublishedParts(okr.plan.execution,edit.plan.execution,partId)};
+      }
+      const safeGroups = new Set((next.plan?.groups ?? []).filter(group => !privateOkrGroup(group) && !group.publishedSummary).map(partId));
+      next.krs = revisePublishedParts(okr.krs,edit.krs,krId,kr => !okr.plan || safeGroups.has(kr.group),true);
+      if (next.plan) {
+        const groupKeys = new Set(next.plan.groups.map(partId));
+        next.krs = next.krs.filter(kr => groupKeys.has(kr.group));
+      }
+      if (!next.krs.length && !next.plan) return {...next,krs:okr.krs};
+      return next;
+    });
+  }
+  return merged;
+}
+
+class PublicationConflict extends Error {}
+async function writePublication(expected,next) {
+  const {reports,records,directions,okrs,reviews,notes} = next;
+  const body = JSON.stringify({reports,records,directions,okrs,reviews,notes});
+  const bytes = new TextEncoder().encode(body);
+  if (bytes.length > 12 * 1024 * 1024) throw new Error('本次同步数据超过 12 MB。');
+  const hash = await crypto.subtle.digest('SHA-256',bytes);
+  const digest = Array.from(new Uint8Array(hash),byte => byte.toString(16).padStart(2,'0')).join('');
+  const permission = await fetch('/api/publish-viewer',{
+    method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({digest,version:expected}),signal:AbortSignal.timeout(12000)
+  });
+  const authorization = await permission.json().catch(() => null);
+  if (!permission.ok || !authorization?.proof) throw new Error(authorization?.error || '暂时无法授权本次同步。');
+  const response = await fetch(publicationApi,{
+    method:'POST',credentials:'omit',headers:{'Content-Type':'text/plain;charset=UTF-8'},
+    body:JSON.stringify({version:expected,proof:authorization.proof,body}),signal:AbortSignal.timeout(20000)
+  });
+  const result = await response.json().catch(() => null);
+  if (response.status === 412) throw new PublicationConflict(result?.error || '查阅版刚刚有过更新。');
+  if (!response.ok || !result?.updatedAt) throw new Error(result?.error || '发送未完成，请稍后重试。');
+  return result;
+}
+
+let autoSyncRunning = false;
+let autoSyncTimer;
+let autoSyncRetries = 0;
+
+function showAutoSync(message = '',retry = false) {
+  const status = document.querySelector('#auto-sync-status');
+  if (!status) return;
+  const text = status.querySelector('span');
+  const action = status.querySelector('button');
+  text.textContent = message;
+  action.hidden = !retry;
+  status.hidden = !message;
+}
+
+async function flushAutoSync(resetRetry = false) {
+  if (!liveEditor || autoSyncRunning || unsavedWorkspace) return;
+  if (resetRetry) {
+    clearTimeout(autoSyncTimer);
+    autoSyncRetries = 0;
+  }
+  if (!load(workspace).pendingAutoSync?.length) {
+    if (resetRetry) showAutoSync();
+    return;
+  }
+  autoSyncRunning = true;
+  try {
+    let didPublish = false;
+    while (!unsavedWorkspace && load(workspace).pendingAutoSync?.length) {
+      let accepted;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const latest = await publishedSnapshot();
+        const saved = hydrate(load(workspace));
+        const batch = saved.pendingAutoSync;
+        if (!batch?.length || unsavedWorkspace) break;
+        const next = applyAutoEdits(latest.workspace,saved,batch);
+        try {
+          if (!equivalentContent(latest.workspace,next)) {
+            showAutoSync('正在同步查阅版…');
+            await writePublication(latest.tag,next);
+            didPublish = true;
+          }
+          accepted = batch;
+          break;
+        } catch (error) {
+          if (!(error instanceof PublicationConflict) || attempt === 2) throw error;
+        }
+      }
+      if (!accepted || unsavedWorkspace) break;
+      const done = new Set(accepted.map(event => event.id));
+      const newest = hydrate(load(workspace));
+      const remaining = (newest.pendingAutoSync ?? []).filter(event => !done.has(event.id));
+      if (!persist({...newest,pendingAutoSync:remaining})) throw new Error('无法更新同步状态。');
+      workspace.pendingAutoSync = remaining;
+    }
+    clearTimeout(autoSyncTimer);
+    autoSyncRetries = 0;
+    showAutoSync(didPublish ? '已同步查阅版' : '');
+    if (didPublish) notify('已保存并同步查阅版。');
+  } catch {
+    showAutoSync('已保存 · 等待同步',true);
+    if (autoSyncRetries < 3) {
+      autoSyncTimer = setTimeout(() => flushAutoSync(),10000 * 2 ** autoSyncRetries++);
+    }
+  } finally {
+    autoSyncRunning = false;
+  }
+}
+
 function shareableOkr(local, published) {
   if (!local.plan) return local;
   const publicGroups = new Map((published?.plan?.groups ?? []).map(group => [group.key,group]));
   const groups = local.plan.groups.flatMap(group => {
-    if (!group.private && group.key !== 'creative-collaboration') return [group];
+    if (!privateOkrGroup(group)) return [group];
     const summary = publicGroups.get(group.key);
     return summary?.publishedSummary ? [summary] : [];
   });
@@ -975,14 +1193,15 @@ function shareableOkr(local, published) {
 function publicationDraft(draft, published, form) {
   const next = {...published};
   if (form.has('reports')) {
-    const sanitized = latestReportsForPublication(draft);
+    const sanitized = reporting.activeReports(draft).map(publicReport);
     next.reports = data.mergeBy(published.reports,sanitized,item => item.id).filter(report => !isWithdrawnReport(report));
     next.records = data.mergeBy(published.records,draft.records,data.recordKey).filter(row => !isWithdrawnRecord(row));
   }
   if (form.has('directions')) next.directions = data.mergeBy(published.directions,draft.directions,item => item.id);
   if (form.has('notes')) next.notes = {...published.notes,...draft.notes};
   const chosenReviews = new Set(form.getAll('review'));
-  next.reviews = data.mergeBy(published.reviews,draft.reviews.filter(item => chosenReviews.has(reviewKey(item))),reviewKey);
+  next.reviews = data.mergeBy(published.reviews,draft.reviews.filter(item => chosenReviews.has(reviewKey(item)))
+    .map(item => ({...item,publishedSummary:false})),reviewKey);
   const chosenOkrs = new Set(form.getAll('okr'));
   const previousOkrs = new Map(published.okrs.map(item => [item.id,item]));
   next.okrs = data.mergeBy(published.okrs,draft.okrs.filter(item => chosenOkrs.has(item.id))
@@ -997,9 +1216,8 @@ function publicationDraft(draft, published, form) {
   return {reports,records,directions,okrs,reviews,notes};
 }
 
-function latestReportsForPublication(workspace) {
-  return reporting.activeReports(workspace).map(report => ({...report,
-    fileName:report.kind === 'tencent' ? '腾讯广告 3.0 素材报表' : '不限素材报表'}));
+function publicReport(report) {
+  return {...report,fileName:report.kind === 'tencent' ? '腾讯广告 3.0 素材报表' : '不限素材报表'};
 }
 
 function publishChoice(name, value, label, checked = false) {
@@ -1011,19 +1229,8 @@ async function openPublishViewer() {
   openModal('同步查阅版','<p class="modal-help" data-publishing-load role="status">正在读取查阅版…</p>');
   const loading = dialog.querySelector('[data-publishing-load]');
   try {
-    const [published, permission] = await Promise.all([
-      publishedSnapshot(),
-      fetch(publicationHost + '/api/publish-access',{credentials:'include',cache:'no-store'})
-    ]);
+    const published = await publishedSnapshot();
     if (!loading.isConnected || !dialog.open) return;
-    if (!permission.ok) {
-      const hint = permission.status === 403 ? '请使用私有看板的所有者账号。' : '首次同步需要登录同步账号。';
-      openModal('登录以同步查阅版',`<p class="modal-help">${hint}登录后返回看板。</p>
-        ${external('登录同步账号',publicationHost + '/publish','primary')}`,{
-        footer:button('重新检查登录','publish-viewer')
-      });
-      return;
-    }
     const draft = current();
     const publicIds = new Set(published.workspace.okrs.map(item => item.id));
     const kr5 = published.workspace.okrs.find(item => item.id === 'pet-2026-12-materials')?.plan?.groups
@@ -1036,7 +1243,7 @@ async function openPublishViewer() {
       <details class="publication-review-preview"><summary>查看待发布文字</summary>
         <p>${escape(item.conclusion)}</p><p>${escape(item.actions)}</p></details></div>`).join('');
     openModal('同步查阅版',`
-      <p class="modal-help">勾选要发布的内容。查阅者刷新原链接即可看到更新。${updated ? ' 上次同步于 ' + escape(updated) + '。' : ''}</p>
+      <p class="modal-help">已经公开的条目保存后会自动同步。这里可以选择要首次发布的内容。${updated ? ' 上次同步于 ' + escape(updated) + '。' : ''}</p>
       <div class="publication-fields">
         <fieldset><legend>投放与素材</legend>
           ${publishChoice('reports','yes','投放报表与素材表现',true)}
@@ -1053,13 +1260,7 @@ async function openPublishViewer() {
       save:'发布所选内容',wide:true,
       handler:async form => {
         const next = publicationDraft(draft,published.workspace,form);
-        const body = JSON.stringify(next);
-        if (new Blob([body]).size > 12 * 1024 * 1024) throw new Error('本次同步数据超过 12 MB。');
-        const response = await fetch(publicationApi,{
-          method:'PUT',credentials:'include',headers:{'Content-Type':'application/json','If-Match':published.tag},body
-        });
-        const result = await response.json().catch(() => null);
-        if (!response.ok || !result?.updatedAt) throw new Error(result?.error || '发送未完成，请重新打开同步窗口确认结果。');
+        await writePublication(published.tag,next);
         dialog.close();
         notify('查阅版已同步。');
       }
@@ -1069,6 +1270,53 @@ async function openPublishViewer() {
       openModal('同步查阅版','<p class="modal-help">暂时无法连接同步服务，请稍后重试。</p>',{footer:button('重试','publish-viewer')});
     }
   }
+}
+
+async function editPublishedContent(title,find,formBody,update) {
+  if (!liveEditor) return;
+  openModal(title,'<p class="modal-help" data-publishing-load role="status">正在读取查阅版…</p>');
+  const loading = dialog.querySelector('[data-publishing-load]');
+  try {
+    const published = await publishedSnapshot();
+    if (!loading.isConnected || !dialog.open) return;
+    const item = find(published.workspace);
+    if (!item) {
+      openModal(title,'<p class="modal-help">查阅版没有这一条内容。</p>');
+      return;
+    }
+    openModal(title,`<p class="modal-help">保存后，读者就能在查阅版看到修改。</p><div class="field-grid">${formBody(item)}</div>`,{
+      save:'保存',wide:true,
+      handler: async form => {
+        const next = update(published.workspace,item,form);
+        await writePublication(published.tag,next);
+        dialog.close();
+        notify('已保存并同步查阅版。');
+      }
+    });
+  } catch {
+    if (loading.isConnected && dialog.open) openModal(title,'<p class="modal-help">暂时无法读取查阅版，请稍后重试。</p>');
+  }
+}
+
+function editPublicReview(key) {
+  return editPublishedContent('编辑公开复盘',
+    ws => ws.reviews.find(item => reviewKey(item) === key),
+    item => textarea('本期结论','conclusion',item.conclusion) + textarea('下一步行动','actions',item.actions) +
+      textField('复盘资料链接','url',item.url,{type:'url',className:'span-all',max:1000}),
+    (ws,item,form) => ({...ws,reviews:data.mergeBy(ws.reviews,[{...item,
+      conclusion:str(form,'conclusion'),actions:str(form,'actions'),url:formLink(form,'url','复盘资料'),
+      publishedSummary:true
+    }],reviewKey)}));
+}
+
+function editPublicKr(id) {
+  return editPublishedContent('编辑公开协作要点',
+    ws => ws.okrs.find(okr => okr.id === id)?.plan?.groups
+      .find(group => group.key === 'creative-collaboration' && group.publishedSummary),
+    group => textarea('公开协作要点','notes',group.notes.join('\n')),
+    (ws,item,form) => ({...ws,okrs:ws.okrs.map(okr => okr.id !== id ? okr :
+      {...okr,plan:{...okr.plan,groups:okr.plan.groups.map(group =>
+        group.key === item.key ? {...group,notes:textLines(str(form,'notes'))} : group)}})}));
 }
 
 function requiredText(form,key,label) {
@@ -1142,8 +1390,9 @@ function exportDirectionItems(key) {
   downloadFile(name,reporting.snapshot(data.sorted(data.groupCreatives(group.rows),'spend'),caption),'text/csv;charset=utf-8');
 }
 
-function krEditorRow(kr = {}) {
+function krEditorRow(kr = {}, index) {
   return `<fieldset data-kr><legend>关键结果</legend>
+    <input name="krId" type="hidden" value="${index === undefined ? '' : escape(krId(kr,index))}">
     ${textField('关键结果名称','krTitle',kr.title,{required:true})}
     <div class="kr-fields">
       ${menuField('目标口径','krOp',[['gte','至少'],['lte','至多']],kr.op)}
@@ -1170,8 +1419,9 @@ function editOkr(id) {
       const targets = form.getAll('krTarget');
       const actuals = form.getAll('krCurrent');
       const units = form.getAll('krUnit');
+      const ids = form.getAll('krId');
       if (!titles.length || titles.some(title => !title)) throw new Error('请填写至少一项关键结果的名称。');
-      const krs = titles.map((title,index) => ({ title, op:operations[index], target:Number(targets[index]),
+      const krs = titles.map((title,index) => ({ id:ids[index] || uid(), title, op:operations[index], target:Number(targets[index]),
         current:actuals[index] === '' ? null : Number(actuals[index]), unit:units[index].trim() }));
       const update = { id:item?.id ?? uid(), month, title:requiredText(form,'title','目标名称'), owner:str(form,'owner'), krs };
       const saved = changeWorkspace(ws => ({...ws,okrs:data.mergeBy(ws.okrs,[update],entry => entry.id)}));
@@ -1215,6 +1465,7 @@ const removeChoice = (label,name,value = 'yes') => `<label class="remove-choice"
 function entryFields(entries, bodyLabel = '正文') {
   const fields = entries.length ? entries : [{title:'',text:''}];
   return `<div class="kr-editor">${fields.map((entry,index) => `<fieldset><legend>条目 ${index + 1}</legend>
+    ${entry.key ? `<input type="hidden" name="entry-key-${index}" value="${escape(entry.key)}">` : ''}
     ${textField('标题','entry-title',entry.title,{max:140})}
     ${textarea(bodyLabel,'entry-text',entry.text)}</fieldset>`).join('')}</div>`;
 }
@@ -1225,7 +1476,8 @@ function readEntries(form) {
     if (!text) return [];
     const title = titles[index].trim();
     if (!title) throw new Error('请填写保留条目的标题。');
-    return [{title,text}];
+    const key = str(form,'entry-key-' + index);
+    return [{title,text,...(key ? {key} : {})}];
   });
 }
 function savePlannedContent(id, update, focusId) {
@@ -1322,12 +1574,12 @@ function editWorkbookReview(reportId,trigger) {
   const review = getWorkbookReview(reportId);
   if (!review) return;
   openModal('编辑素材复盘',`<p class="modal-help">每行一条，可直接修改或删减。清空整段正文可移除该部分。</p>
-    ${entryFields(review.sections.map(section => ({title:section.title,text:section.items.join('\n')})),'复盘正文')}
+    ${entryFields(workbookSections(review).map(section => ({key:section.key,title:section.title,text:section.items.join('\n')})),'复盘正文')}
     ${textarea('ROI 口径备注','roi-note',review.roiNote)}`,{
     save:'保存修改',wide:true,
     handler: form => {
       const update = {reportId,roiNote:str(form,'roi-note'),sections:readEntries(form)
-        .map(entry => ({title:entry.title,items:textLines(entry.text)}))};
+        .map(({title,key,text}) => ({title,...(key ? {key} : {}),items:textLines(text)}))};
       const saved = changeWorkspace(ws => ({...ws,workbookReviews:data.mergeBy(ws.workbookReviews ?? [],[update],item => item.reportId)}));
       finishEdit('素材复盘已保存。',saved,trigger.id);
     }
@@ -1442,7 +1694,7 @@ function importDialog(kind) {
           directions:data.mergeBy(ws.directions,imported.directions,item => item.id),
           okrs:data.mergeBy(ws.okrs,imported.okrs,item => item.id), reviews:data.mergeBy(ws.reviews,imported.reviews,reviewKey),
           workbookReviews:data.mergeBy(ws.workbookReviews ?? [],imported.workbookReviews,item => item.reportId),
-          notes:{...ws.notes,...imported.notes},rules,customRules:true}));
+          notes:{...ws.notes,...imported.notes},rules,customRules:true,pendingAutoSync:[]}),{autoPublish:false});
         resetFilters();
         finishEdit('项目备份已导入。',saved);
       } else {
@@ -1585,6 +1837,9 @@ const actions = {
   'edit-review':editReview,
   'edit-workbook-review':editWorkbookReview,
   'publish-viewer':openPublishViewer,
+  'edit-public-review':editPublicReview,
+  'edit-public-kr':editPublicKr,
+  'retry-auto-sync'() { flushAutoSync(true); },
   'add-kr'() {
     const editor = dialog.querySelector('#kr-editor');
     editor.insertAdjacentHTML('beforeend',krEditorRow());
@@ -1619,7 +1874,7 @@ const actions = {
     notify('正式项目的投放明细已导出。');
   },
   'export-backup'() {
-    const actual = current();
+    const {pendingAutoSync,...actual} = current();
     const snapshot = {...actual,records:actual.records.filter(row => row.date >= data.launch),reports:reporting.activeReports(actual)};
     downloadFile('萌宠项目备份-' + data.today() + '.json',JSON.stringify({version:1,workspace:snapshot},null,2),'application/json;charset=utf-8');
     notify('正式项目备份已导出。');
@@ -1737,6 +1992,7 @@ window.addEventListener('storage',event => {
   workspace = hydrate(saved);
   if (hasWithdrawnData(saved)) unsavedWorkspace = !persist(workspace);
   render();
+  if (liveEditor) flushAutoSync();
 });
 
 let viewerVersion = '';
@@ -1781,4 +2037,8 @@ if (liveViewer) {
   refreshLiveViewer();
   document.addEventListener('visibilitychange',refreshLiveViewer);
   setInterval(refreshLiveViewer,30000);
+}
+if (liveEditor) {
+  flushAutoSync();
+  window.addEventListener('online',() => flushAutoSync(true));
 }
