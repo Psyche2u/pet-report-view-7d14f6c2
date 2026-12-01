@@ -65,9 +65,9 @@ const PetData = (() => {
 
   const shortDay = key => key.slice(5).replace('-', '.');
 
-  function periodChoices(mode, ws, selected, editable) {
+  function periodChoices(mode, ws, selected, editable, extraKeys = []) {
     const now = today();
-    const keys = new Set([selected,keyFor(mode,now)]);
+    const keys = new Set([selected,keyFor(mode,now),...extraKeys]);
     if (editable && mode !== 'week') {
       for (let delta = -12; delta <= 6; delta++) {
         keys.add(keyFor(mode, moveMonth(now, delta) + '-01'));
@@ -346,7 +346,8 @@ const PetData = (() => {
   }
 
   function empty() {
-    return { records: [], reports: [], directions: [], okrs: [], reviews: [], workbookReviews: [], notes: {}, rules: { ...emptyRules }, updated: '' };
+    return { records: [], reports: [], directions: [], okrs: [], reviews: [], workbookReviews: [],
+      teamAiBudgets: [], notes: {}, rules: { ...emptyRules }, updated: '' };
   }
 
   const allowedStatuses = ['待测试', '测试中', '可放量', '已归档'];
@@ -413,6 +414,18 @@ const PetData = (() => {
         ...(str(section.key,80) ? {key:str(section.key,80)} : {})}))
         .filter(section => section.title && section.items.length)
     })).filter(item => item.reportId);
+    cleaned.teamAiBudgets = list(data.teamAiBudgets).map(item => {
+      if (!validMonth(item.month) || !nonnegative(item.total)) throw new Error('备份中的团队 AI 预算有误。');
+      const allocations = list(item.allocations).map(entry => {
+        const owner = str(entry.owner,80);
+        const resource = str(entry.resource,80);
+        if (!owner || !resource || !Number.isSafeInteger(entry.quantity) || entry.quantity < 0) {
+          throw new Error('备份中的团队 AI 预算采购明细有误。');
+        }
+        return {owner,resource,quantity:entry.quantity};
+      });
+      return {month:item.month,total:item.total,description:str(item.description),allocations};
+    });
     cleaned.reviews = data.reviews.map(item => {
       if (!item || !['week', 'month'].includes(item.mode) || typeof item.key !== 'string' ||
         (item.mode === 'month' ? !validMonth(item.key) : !/^\d{4}-\d{2}-\d{2}$/.test(item.key) || Number.isNaN(+dateOf(item.key)) || dayKey(dateOf(item.key)) !== item.key)) {

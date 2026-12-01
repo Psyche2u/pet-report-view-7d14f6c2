@@ -10,7 +10,7 @@ const reporting = PetReports;
 const readOnly = document.body.classList.contains('read-only');
 const editActions = new Set(['import','template','restore','export-all','export-backup','export-period','export-direction',
   'add-direction','edit-direction','add-okr','edit-okr','add-kr','remove-kr','edit-review','edit-note','rules',
-  'edit-workbook-review','edit-okr-intro','edit-okr-group','edit-okr-execution','publish-viewer',
+  'edit-workbook-review','edit-okr-intro','edit-okr-group','edit-okr-execution','edit-team-ai-budget','publish-viewer',
   'edit-public-review','edit-public-kr','retry-auto-sync']);
 const storageKey = 'pet-review.v1.actual';
 const publicationHost = 'https://pet-creative-review-live.secretchant10.chatgpt.site';
@@ -43,6 +43,7 @@ const embedded = document.querySelector('#embedded-workspace');
 const supplied = embedded ? JSON.parse(embedded.textContent) : null;
 const packagedReports = supplied?.reports ?? (typeof PetInitialReports === 'undefined' ? [] : PetInitialReports);
 const packagedOkrs = supplied?.okrs ?? (readOnly ? [] : JSON.parse(document.querySelector('#private-okr-plans')?.textContent ?? '[]'));
+const packagedTeamAiBudgets = readOnly ? [] : JSON.parse(document.querySelector('#private-team-ai-budgets')?.textContent ?? '[]');
 const packagedReviews = supplied?.reviews ?? (readOnly ? [] : JSON.parse(document.querySelector('#private-written-reviews')?.textContent ?? '[]'));
 const privateReview = readOnly ? null : JSON.parse(document.querySelector('#private-workbook-review')?.textContent ?? 'null');
 const reviewKey = item => item.mode + '|' + item.key;
@@ -70,13 +71,14 @@ function hydrate(saved) {
   const plans = packagedOkrs.map(item => data.mergePackagedOkr(item,localOkrs.find(objective => objective.id === item.id)));
   return { ...saved, rules, records:saved.records.filter(row => !isWithdrawnRecord(row)),
     okrs:data.mergeBy(localOkrs,plans,item => item.id), reviews:data.mergeBy(packagedReviews,saved.reviews ?? [],reviewKey),
+    teamAiBudgets:data.mergeBy(packagedTeamAiBudgets,saved.teamAiBudgets ?? [],item => item.month),
     reports:data.mergeBy(packaged,retained,report => report.id).map(report =>
     report.cutoff === undefined && /\d点\d/.test(report.fileName) ? reporting.restore([report])[0] : report) };
 }
 
 function publicWorkspace(value) {
   return {...data.empty(), reports:value?.reports ?? [], records:value?.records ?? [], directions:value?.directions ?? [],
-    reviews:value?.reviews ?? [], okrs:value?.okrs ?? [], notes:value?.notes ?? {}};
+    reviews:value?.reviews ?? [], okrs:value?.okrs ?? [], teamAiBudgets:value?.teamAiBudgets ?? [], notes:value?.notes ?? {}};
 }
 
 const savedWorkspace = load(readOnly ? publicWorkspace(supplied) : data.empty());
@@ -92,6 +94,7 @@ const state = {
   productionPlatform:'all', primaryDirection:'', directionDimension:'topic'
 };
 const current = () => workspace;
+const latestOkrMonth = ws => [...ws.okrs,...ws.teamAiBudgets].map(item => item.month).sort().at(-1);
 
 function persist(value) {
   if (readOnly) return false;
@@ -109,7 +112,7 @@ function setDates(primaryDate) {
   const first = latest >= data.launch ? latest : data.launch;
   for (const mode of Object.keys(data.modes)) state.keys[mode] = data.keyFor(mode, first);
   state.keys.report = latestReports()[0]?.id ?? '';
-  state.keys.okr = workspace.okrs.map(item => item.month).sort().at(-1) ?? state.keys.month;
+  state.keys.okr = latestOkrMonth(workspace) ?? state.keys.month;
 }
 setDates();
 
@@ -225,7 +228,8 @@ function periodSelector(mode, key = mode) {
       selected || items[0]?.id,{ symbol:'calendar',className:'period-select report-select' });
   }
   const editable = ['production','okr','review'].includes(state.page);
-  const items = data.periodChoices(mode, current(), selected, editable);
+  const budgetMonths = key === 'okr' ? current().teamAiBudgets.map(item => item.month) : [];
+  const items = data.periodChoices(mode, current(), selected, editable, budgetMonths);
   return select('选择周期', 'period-' + key, items.map(period => [period, data.periodLabel(mode, period)]), selected,
     { symbol: 'calendar', className: 'period-select' });
 }
@@ -724,6 +728,22 @@ function plannedObjectiveCard(item) {
   </article>`;
 }
 
+function renderTeamAiBudget(month) {
+  const budget = current().teamAiBudgets.find(item => item.month === month);
+  if (!budget) return '';
+  const edit = button('编辑预算','edit-team-ai-budget',{style:'text small',symbol:'pencil',value:month,id:'edit-team-ai-budget'});
+  const rows = budget.allocations.map(({owner,resource,quantity}) => `<tr><th scope="row">${escape(owner)}</th>
+    <td>${escape(resource)}</td><td class="align-end">${num(quantity)} 个</td></tr>`).join('');
+  return `<section class="panel team-ai-budget" aria-labelledby="team-ai-budget-title">
+    <div class="panel-head"><div><h2 id="team-ai-budget-title">团队 AI 预算</h2>
+      <p>${escape(budget.description)}</p>
+      <p class="budget-total"><span>月度总预算</span> <strong>${money(budget.total,Number.isInteger(budget.total) ? 0 : 2)}</strong> / 月</p>
+    </div>${edit}</div>
+    ${rows ? `<table class="report-table"><thead><tr><th scope="col">归属</th><th scope="col">采购资源</th>
+      <th scope="col" class="align-end">数量</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
+  </section>`;
+}
+
 function renderOkr() {
   const month = state.keys.okr;
   const items = current().okrs.filter(item => item.month === month);
@@ -741,7 +761,8 @@ function renderOkr() {
     ${items.length ? summaryStrip([['月度目标',num(items.length)],['关键结果',num(count)],progress]) : ''}
     ${items.length ? `<div class="okr-list">${items.map(objectiveCard).join('')}</div>` :
       `<section class="panel">${empty({heading:'本月还没有 OKR',note:readOnly ? '' : '添加月度目标，并填写可衡量的关键结果。',symbol:'target',cta:add})}</section>`}
-    ${reference}`;
+    ${reference}
+    ${renderTeamAiBudget(month)}`;
 }
 
 const getReview = (mode,key) => current().reviews.find(item => item.mode === mode && item.key === key);
@@ -977,9 +998,10 @@ const privateOkrGroup = group => group.private || group.key === 'creative-collab
 const objectId = item => item.id;
 const krId = (item,index) => item.id || 'legacy-kr-' + index;
 const partId = item => item.key;
+const budgetMonth = item => item.month;
 const equivalentContent = (left,right) => left === right || JSON.stringify(left) === JSON.stringify(right);
 const automaticCollections = {
-  reports:objectId, records:data.recordKey, directions:objectId, reviews:reviewKey
+  reports:objectId, records:data.recordKey, directions:objectId, reviews:reviewKey, teamAiBudgets:budgetMonth
 };
 
 function changedPublicFields(before,after,fields) {
@@ -1088,8 +1110,8 @@ function applyAutoEdits(published,draft,events) {
 
 class PublicationConflict extends Error {}
 async function writePublication(expected,next) {
-  const {reports,records,directions,okrs,reviews,notes} = next;
-  const body = JSON.stringify({reports,records,directions,okrs,reviews,notes});
+  const {reports,records,directions,okrs,reviews,teamAiBudgets,notes} = next;
+  const body = JSON.stringify({reports,records,directions,okrs,reviews,teamAiBudgets,notes});
   const bytes = new TextEncoder().encode(body);
   if (bytes.length > 12 * 1024 * 1024) throw new Error('本次同步数据超过 12 MB。');
   const hash = await crypto.subtle.digest('SHA-256',bytes);
@@ -1206,14 +1228,16 @@ function publicationDraft(draft, published, form) {
   const previousOkrs = new Map(published.okrs.map(item => [item.id,item]));
   next.okrs = data.mergeBy(published.okrs,draft.okrs.filter(item => chosenOkrs.has(item.id))
     .map(item => shareableOkr(item,previousOkrs.get(item.id))),item => item.id);
+  const chosenBudgets = new Set(form.getAll('team-ai-budget'));
+  next.teamAiBudgets = data.mergeBy(published.teamAiBudgets,draft.teamAiBudgets.filter(item => chosenBudgets.has(item.month)),budgetMonth);
   if (form.has('kr5-public')) {
     const notes = textLines(str(form,'kr5-public'));
     next.okrs = next.okrs.map(item => item.id !== 'pet-2026-12-materials' || !item.plan ? item :
       {...item,plan:{...item.plan,groups:item.plan.groups.map(group =>
         group.key === 'creative-collaboration' && group.publishedSummary ? {...group,notes} : group)}});
   }
-  const {reports,records,directions,okrs,reviews,notes} = next;
-  return {reports,records,directions,okrs,reviews,notes};
+  const {reports,records,directions,okrs,reviews,teamAiBudgets,notes} = next;
+  return {reports,records,directions,okrs,reviews,teamAiBudgets,notes};
 }
 
 function publicReport(report) {
@@ -1242,6 +1266,8 @@ async function openPublishViewer() {
       ${publishChoice('review',reviewKey(item),data.periodLabel(item.mode,item.key) + ' 手写复盘')}
       <details class="publication-review-preview"><summary>查看待发布文字</summary>
         <p>${escape(item.conclusion)}</p><p>${escape(item.actions)}</p></details></div>`).join('');
+    const budgetChoices = draft.teamAiBudgets.map(item =>
+      publishChoice('team-ai-budget',item.month,data.periodLabel('month',item.month) + ' 团队 AI 预算')).join('');
     openModal('同步查阅版',`
       <p class="modal-help">已经公开的条目保存后会自动同步。这里可以选择要首次发布的内容。${updated ? ' 上次同步于 ' + escape(updated) + '。' : ''}</p>
       <div class="publication-fields">
@@ -1250,8 +1276,9 @@ async function openPublishViewer() {
           ${draft.directions.length ? publishChoice('directions','yes','素材产出方向（含负责人和资料链接）') : ''}
           ${Object.keys(draft.notes).length ? publishChoice('notes','yes','爆款素材拆解（含笔记和参考链接）') : ''}
         </fieldset>
-        ${draft.okrs.length ? `<fieldset><legend>月度 OKR</legend>
+        ${draft.okrs.length || budgetChoices ? `<fieldset><legend>月度 OKR</legend>
           ${draft.okrs.map(item => publishChoice('okr',item.id,item.title,publicIds.has(item.id))).join('')}
+          ${budgetChoices}
           ${kr5 ? `<details class="publication-review-preview"><summary>编辑公开 KR5 协作要点</summary>
             ${textarea('公开协作要点','kr5-public',kr5.notes.join('\n'))}</details>` : ''}
         </fieldset>` : ''}
@@ -1570,6 +1597,41 @@ function editOkrExecution(value,trigger) {
   });
 }
 
+function editTeamAiBudget(month,trigger) {
+  const budget = current().teamAiBudgets.find(item => item.month === month);
+  if (!budget) return;
+  const fields = budget.allocations.map(({owner,resource,quantity},index) => `<fieldset><legend>采购明细 ${index + 1}</legend>
+    <div class="field-grid">
+      ${textField('归属','owner-' + index,owner,{max:80})}
+      ${textField('采购资源','resource-' + index,resource,{max:80})}
+      ${textField('数量','quantity-' + index,quantity,{...numeric,required:false})}
+    </div>${removeChoice('移除此项','remove-budget-allocation',String(index))}</fieldset>`).join('');
+  openModal('编辑团队 AI 预算',`<div class="field-grid">
+    ${textField('月度总预算（元）','budget-total',budget.total,decimal)}
+    ${textarea('预算说明','budget-description',budget.description)}
+    </div><div class="kr-editor">${fields}</div>`,{
+    save:'保存修改',wide:true,
+    handler:form => {
+      const total = Number(requiredText(form,'budget-total','月度总预算'));
+      if (!Number.isFinite(total) || total < 0) throw new Error('请填写有效的月度总预算。');
+      const removed = new Set(form.getAll('remove-budget-allocation'));
+      const allocations = budget.allocations.flatMap((_,index) => {
+        if (removed.has(String(index))) return [];
+        const owner = requiredText(form,'owner-' + index,'采购归属');
+        const resource = requiredText(form,'resource-' + index,'采购资源');
+        const quantity = Number(requiredText(form,'quantity-' + index,'采购数量'));
+        if (!Number.isSafeInteger(quantity) || quantity < 0) throw new Error('采购数量需为非负整数。');
+        return [{owner,resource,quantity}];
+      });
+      const updated = {month,total,description:str(form,'budget-description'),allocations};
+      const saved = changeWorkspace(ws => ({...ws,
+        teamAiBudgets:data.mergeBy(ws.teamAiBudgets,[updated],budgetMonth)
+      }));
+      finishEdit('团队 AI 预算已保存。',saved,trigger.id);
+    }
+  });
+}
+
 function editWorkbookReview(reportId,trigger) {
   const review = getWorkbookReview(reportId);
   if (!review) return;
@@ -1694,6 +1756,7 @@ function importDialog(kind) {
           directions:data.mergeBy(ws.directions,imported.directions,item => item.id),
           okrs:data.mergeBy(ws.okrs,imported.okrs,item => item.id), reviews:data.mergeBy(ws.reviews,imported.reviews,reviewKey),
           workbookReviews:data.mergeBy(ws.workbookReviews ?? [],imported.workbookReviews,item => item.reportId),
+          teamAiBudgets:data.mergeBy(ws.teamAiBudgets,imported.teamAiBudgets,item => item.month),
           notes:{...ws.notes,...imported.notes},rules,customRules:true,pendingAutoSync:[]}),{autoPublish:false});
         resetFilters();
         finishEdit('项目备份已导入。',saved);
@@ -1834,6 +1897,7 @@ const actions = {
   'edit-okr-intro':editOkrIntro,
   'edit-okr-group':editOkrGroup,
   'edit-okr-execution':editOkrExecution,
+  'edit-team-ai-budget':editTeamAiBudget,
   'edit-review':editReview,
   'edit-workbook-review':editWorkbookReview,
   'publish-viewer':openPublishViewer,
@@ -2009,7 +2073,7 @@ async function refreshLiveViewer() {
     if (!latest || latest.tag === viewerVersion || !viewerIsIdle()) return;
     const previousDate = reporting.newestDate(workspace);
     const previousReport = latestReports()[0]?.id;
-    const previousOkr = workspace.okrs.map(item => item.month).sort().at(-1);
+    const previousOkr = latestOkrMonth(workspace);
     workspace = latest.workspace;
     viewerVersion = latest.tag;
     const date = reporting.newestDate(workspace);
@@ -2020,7 +2084,7 @@ async function refreshLiveViewer() {
     }
     if (!previousReport || state.keys.report === previousReport) state.keys.report = latestReports()[0]?.id ?? '';
     if (!previousOkr || state.keys.okr === previousOkr) {
-      state.keys.okr = workspace.okrs.map(item => item.month).sort().at(-1) ?? state.keys.month;
+      state.keys.okr = latestOkrMonth(workspace) ?? state.keys.month;
     }
     render(document.activeElement?.id,document.activeElement?.selectionStart);
   } catch {

@@ -296,6 +296,11 @@ ul { padding: 0; margin: 0; list-style: none; }
 .direction-material-table th[scope="row"] strong, .direction-material-table th[scope="row"] small { display: block; }
 .direction-material-table th[scope="row"] small { margin-top: .18rem; font-weight: 500; }
 .okr-reference { margin-top: .94rem; }
+.team-ai-budget { margin-top: .94rem; overflow: hidden; }
+.team-ai-budget .report-table { min-width: 0; }
+.team-ai-budget th[scope="row"] { white-space: normal; overflow-wrap: anywhere; }
+.team-ai-budget .budget-total { margin-top: .62rem; color: var(--ink); }
+.team-ai-budget .budget-total strong { margin-left: .18rem; font-size: 1.22rem; font-variant-numeric: tabular-nums; }
 .direction-top, .okr-top { display: flex; justify-content: space-between; align-items: start; gap: .6rem; }
 .direction-top h2 { font-size: 1.06rem; }
 .direction-top p, .okr-top p { color: var(--muted); font-size: .8rem; margin-top: .28rem; }
