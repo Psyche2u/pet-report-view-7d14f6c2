@@ -364,6 +364,16 @@ ul { padding: 0; margin: 0; list-style: none; }
 .review-figure-image img { display: block; width: 100%; height: auto; aspect-ratio: 2 / 1; object-fit: contain; }
 .review-figures figcaption { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
   gap: .4rem .7rem; margin-top: .43rem; font-size: .88rem; }
+.publication-fields { display: grid; gap: .75rem; }
+.publication-fields fieldset { display: grid; gap: .45rem; min-width: 0; border: 1px solid var(--line);
+  border-radius: .65rem; padding: .65rem .8rem .76rem; }
+.publication-fields legend { padding: 0 .32rem; font-weight: 700; }
+.modal .publish-choice { display: flex; align-items: center; gap: .5rem; min-height: 1.85rem; cursor: pointer; }
+.modal .publish-choice input { width: 1rem; height: 1rem; margin: 0; accent-color: var(--accent); }
+.publication-review-preview { margin: .2rem 0 .15rem 1.5rem; color: var(--muted); }
+.publication-review-preview summary { cursor: pointer; }
+.publication-review-preview p { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: .42rem; font-size: .88rem; }
+.publication-review-preview label { margin-top: .45rem; }
 .observation-list { display: grid; gap: .4rem; padding: 0 1.16rem 1rem; color: var(--muted); font-size: .86rem; }
 .observation-list li { display: flex; flex-wrap: wrap; gap: .17rem .7rem; }
 .observation-list strong { color: var(--ink); font-weight: 690; }

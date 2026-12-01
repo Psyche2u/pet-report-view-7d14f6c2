@@ -10,8 +10,13 @@ const reporting = PetReports;
 const readOnly = document.body.classList.contains('read-only');
 const editActions = new Set(['import','template','restore','export-all','export-backup','export-period','export-direction',
   'add-direction','edit-direction','add-okr','edit-okr','add-kr','remove-kr','edit-review','edit-note','rules',
-  'edit-workbook-review','edit-okr-intro','edit-okr-group','edit-okr-execution']);
+  'edit-workbook-review','edit-okr-intro','edit-okr-group','edit-okr-execution','publish-viewer']);
 const storageKey = 'pet-review.v1.actual';
+const publicationHost = 'https://pet-creative-review-live.secretchant10.chatgpt.site';
+const publicationApi = publicationHost + '/api/workspace';
+const liveEditor = !readOnly && location.origin === 'https://pet-creative-review.secretchant10.chatgpt.site';
+const liveViewer = readOnly && location.origin === 'https://psyche2u.github.io' &&
+  location.pathname.startsWith('/pet-report-view-7d14f6c2/');
 const heroAsset = 'assets/hero.webp';
 const launchLabel = new Intl.DateTimeFormat('zh-CN',{dateStyle:'long',timeZone:'UTC'}).format(new Date(data.launch));
 const pages = {
@@ -68,7 +73,12 @@ function hydrate(saved) {
     report.cutoff === undefined && /\d点\d/.test(report.fileName) ? reporting.restore([report])[0] : report) };
 }
 
-const savedWorkspace = load(data.empty());
+function publicWorkspace(value) {
+  return {...data.empty(), reports:value?.reports ?? [], records:value?.records ?? [], directions:value?.directions ?? [],
+    reviews:value?.reviews ?? [], okrs:value?.okrs ?? [], notes:value?.notes ?? {}};
+}
+
+const savedWorkspace = load(readOnly ? publicWorkspace(supplied) : data.empty());
 let workspace = hydrate(savedWorkspace);
 let unsavedWorkspace = false;
 if (hasWithdrawnData(savedWorkspace)) unsavedWorkspace = !persist(workspace);
@@ -935,6 +945,132 @@ function menuField(label, name, values, chosen) {
     `<option value="${escape(value)}"${chosen === value ? ' selected' : ''}>${escape(text)}</option>`).join('')}</select></label>`;
 }
 const str = (form,key) => String(form.get(key) ?? '').trim();
+
+async function publishedSnapshot(tag = '') {
+  const response = await fetch(publicationApi,{
+    credentials:'omit',cache:'no-cache',headers:tag ? {'If-None-Match':tag} : {}
+  });
+  if (response.status === 304) return null;
+  const result = response.ok ? await response.json() : null;
+  const etag = response.headers.get('ETag');
+  if (result?.version !== 1 || !etag || !Array.isArray(result.workspace?.reports) ||
+    !Array.isArray(result.workspace.okrs) || !Array.isArray(result.workspace.reviews)) {
+    throw new Error('暂时无法读取查阅版，请稍后重试。');
+  }
+  return {tag:etag, updatedAt:result.updatedAt, workspace:publicWorkspace(result.workspace)};
+}
+
+function shareableOkr(local, published) {
+  if (!local.plan) return local;
+  const publicGroups = new Map((published?.plan?.groups ?? []).map(group => [group.key,group]));
+  const groups = local.plan.groups.flatMap(group => {
+    if (!group.private && group.key !== 'creative-collaboration') return [group];
+    const summary = publicGroups.get(group.key);
+    return summary?.publishedSummary ? [summary] : [];
+  });
+  const groupKeys = new Set(groups.map(group => group.key));
+  return {...local, plan:{...local.plan,groups}, krs:local.krs.filter(kr => groupKeys.has(kr.group))};
+}
+
+function publicationDraft(draft, published, form) {
+  const next = {...published};
+  if (form.has('reports')) {
+    const sanitized = latestReportsForPublication(draft);
+    next.reports = data.mergeBy(published.reports,sanitized,item => item.id).filter(report => !isWithdrawnReport(report));
+    next.records = data.mergeBy(published.records,draft.records,data.recordKey).filter(row => !isWithdrawnRecord(row));
+  }
+  if (form.has('directions')) next.directions = data.mergeBy(published.directions,draft.directions,item => item.id);
+  if (form.has('notes')) next.notes = {...published.notes,...draft.notes};
+  const chosenReviews = new Set(form.getAll('review'));
+  next.reviews = data.mergeBy(published.reviews,draft.reviews.filter(item => chosenReviews.has(reviewKey(item))),reviewKey);
+  const chosenOkrs = new Set(form.getAll('okr'));
+  const previousOkrs = new Map(published.okrs.map(item => [item.id,item]));
+  next.okrs = data.mergeBy(published.okrs,draft.okrs.filter(item => chosenOkrs.has(item.id))
+    .map(item => shareableOkr(item,previousOkrs.get(item.id))),item => item.id);
+  if (form.has('kr5-public')) {
+    const notes = textLines(str(form,'kr5-public'));
+    next.okrs = next.okrs.map(item => item.id !== 'pet-2026-12-materials' || !item.plan ? item :
+      {...item,plan:{...item.plan,groups:item.plan.groups.map(group =>
+        group.key === 'creative-collaboration' && group.publishedSummary ? {...group,notes} : group)}});
+  }
+  const {reports,records,directions,okrs,reviews,notes} = next;
+  return {reports,records,directions,okrs,reviews,notes};
+}
+
+function latestReportsForPublication(workspace) {
+  return reporting.activeReports(workspace).map(report => ({...report,
+    fileName:report.kind === 'tencent' ? '腾讯广告 3.0 素材报表' : '不限素材报表'}));
+}
+
+function publishChoice(name, value, label, checked = false) {
+  return `<label class="publish-choice"><input type="checkbox" name="${name}" value="${escape(value)}"${checked ? ' checked' : ''}>${escape(label)}</label>`;
+}
+
+async function openPublishViewer() {
+  if (!liveEditor) return;
+  openModal('同步查阅版','<p class="modal-help" data-publishing-load role="status">正在读取查阅版…</p>');
+  const loading = dialog.querySelector('[data-publishing-load]');
+  try {
+    const [published, permission] = await Promise.all([
+      publishedSnapshot(),
+      fetch(publicationHost + '/api/publish-access',{credentials:'include',cache:'no-store'})
+    ]);
+    if (!loading.isConnected || !dialog.open) return;
+    if (!permission.ok) {
+      const hint = permission.status === 403 ? '请使用私有看板的所有者账号。' : '首次同步需要登录同步账号。';
+      openModal('登录以同步查阅版',`<p class="modal-help">${hint}登录后返回看板。</p>
+        ${external('登录同步账号',publicationHost + '/publish','primary')}`,{
+        footer:button('重新检查登录','publish-viewer')
+      });
+      return;
+    }
+    const draft = current();
+    const publicIds = new Set(published.workspace.okrs.map(item => item.id));
+    const kr5 = published.workspace.okrs.find(item => item.id === 'pet-2026-12-materials')?.plan?.groups
+      .find(group => group.key === 'creative-collaboration' && group.publishedSummary);
+    const updated = published.updatedAt ? new Intl.DateTimeFormat('zh-CN',{
+      dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Shanghai'
+    }).format(new Date(published.updatedAt)) : '';
+    const reviewItems = draft.reviews.map(item => `<div>
+      ${publishChoice('review',reviewKey(item),data.periodLabel(item.mode,item.key) + ' 手写复盘')}
+      <details class="publication-review-preview"><summary>查看待发布文字</summary>
+        <p>${escape(item.conclusion)}</p><p>${escape(item.actions)}</p></details></div>`).join('');
+    openModal('同步查阅版',`
+      <p class="modal-help">勾选要发布的内容。查阅者刷新原链接即可看到更新。${updated ? ' 上次同步于 ' + escape(updated) + '。' : ''}</p>
+      <div class="publication-fields">
+        <fieldset><legend>投放与素材</legend>
+          ${publishChoice('reports','yes','投放报表与素材表现',true)}
+          ${draft.directions.length ? publishChoice('directions','yes','素材产出方向（含负责人和资料链接）') : ''}
+          ${Object.keys(draft.notes).length ? publishChoice('notes','yes','爆款素材拆解（含笔记和参考链接）') : ''}
+        </fieldset>
+        ${draft.okrs.length ? `<fieldset><legend>月度 OKR</legend>
+          ${draft.okrs.map(item => publishChoice('okr',item.id,item.title,publicIds.has(item.id))).join('')}
+          ${kr5 ? `<details class="publication-review-preview"><summary>编辑公开 KR5 协作要点</summary>
+            ${textarea('公开协作要点','kr5-public',kr5.notes.join('\n'))}</details>` : ''}
+        </fieldset>` : ''}
+        ${reviewItems ? `<fieldset><legend>周月复盘</legend>${reviewItems}</fieldset>` : ''}
+      </div>`,{
+      save:'发布所选内容',wide:true,
+      handler:async form => {
+        const next = publicationDraft(draft,published.workspace,form);
+        const body = JSON.stringify(next);
+        if (new Blob([body]).size > 12 * 1024 * 1024) throw new Error('本次同步数据超过 12 MB。');
+        const response = await fetch(publicationApi,{
+          method:'PUT',credentials:'include',headers:{'Content-Type':'application/json','If-Match':published.tag},body
+        });
+        const result = await response.json().catch(() => null);
+        if (!response.ok || !result?.updatedAt) throw new Error(result?.error || '发送未完成，请重新打开同步窗口确认结果。');
+        dialog.close();
+        notify('查阅版已同步。');
+      }
+    });
+  } catch {
+    if (loading.isConnected && dialog.open) {
+      openModal('同步查阅版','<p class="modal-help">暂时无法连接同步服务，请稍后重试。</p>',{footer:button('重试','publish-viewer')});
+    }
+  }
+}
+
 function requiredText(form,key,label) {
   const value = str(form,key);
   if (!value) throw new Error('请填写' + label + '。');
@@ -1448,6 +1584,7 @@ const actions = {
   'edit-okr-execution':editOkrExecution,
   'edit-review':editReview,
   'edit-workbook-review':editWorkbookReview,
+  'publish-viewer':openPublishViewer,
   'add-kr'() {
     const editor = dialog.querySelector('#kr-editor');
     editor.insertAdjacentHTML('beforeend',krEditorRow());
@@ -1602,4 +1739,46 @@ window.addEventListener('storage',event => {
   render();
 });
 
+let viewerVersion = '';
+let viewerLoading = false;
+function viewerIsIdle() {
+  return !document.hidden && !dialog.open && ![...view.querySelectorAll('video')].some(video => !video.paused && !video.ended);
+}
+
+async function refreshLiveViewer() {
+  if (viewerLoading || !viewerIsIdle()) return;
+  viewerLoading = true;
+  try {
+    const latest = await publishedSnapshot(viewerVersion);
+    if (!latest || latest.tag === viewerVersion || !viewerIsIdle()) return;
+    const previousDate = reporting.newestDate(workspace);
+    const previousReport = latestReports()[0]?.id;
+    const previousOkr = workspace.okrs.map(item => item.month).sort().at(-1);
+    workspace = latest.workspace;
+    viewerVersion = latest.tag;
+    const date = reporting.newestDate(workspace);
+    if (date && previousDate) {
+      for (const mode of Object.keys(data.modes)) {
+        if (state.keys[mode] === data.keyFor(mode,previousDate)) state.keys[mode] = data.keyFor(mode,date);
+      }
+    }
+    if (!previousReport || state.keys.report === previousReport) state.keys.report = latestReports()[0]?.id ?? '';
+    if (!previousOkr || state.keys.okr === previousOkr) {
+      state.keys.okr = workspace.okrs.map(item => item.month).sort().at(-1) ?? state.keys.month;
+    }
+    render(document.activeElement?.id,document.activeElement?.selectionStart);
+  } catch {
+    // The last successfully loaded view stays available when the feed is temporarily unreachable.
+  } finally {
+    viewerLoading = false;
+  }
+}
+
+const syncViewerButton = document.querySelector('#sync-viewer');
+if (syncViewerButton) syncViewerButton.hidden = !liveEditor;
 render();
+if (liveViewer) {
+  refreshLiveViewer();
+  document.addEventListener('visibilitychange',refreshLiveViewer);
+  setInterval(refreshLiveViewer,30000);
+}
